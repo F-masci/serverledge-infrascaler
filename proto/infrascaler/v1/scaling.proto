@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package infrascaler.v1;
+
+option go_package = "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1;infrascalerv1";
+
+// ScalingActionKind identifies the scaling decision issued by the Zone Controller.
+enum ScalingActionKind {
+  SCALING_ACTION_KIND_UNSPECIFIED = 0;
+  // Do not start a new scaling operation; in-flight operations continue.
+  SCALING_ACTION_KIND_HOLD = 1;
+  // Provision/start and register an additional node in the target ring.
+  SCALING_ACTION_KIND_SCALE_OUT = 2;
+  // Select a ready node in the target ring, drain it, and stop/release it.
+  SCALING_ACTION_KIND_SCALE_IN = 3;
+}
+
+// CommandOutcome reports the lifecycle status of a scaling command on the Infra Controller.
+enum CommandOutcome {
+  COMMAND_OUTCOME_UNSPECIFIED = 0;
+  COMMAND_OUTCOME_ACCEPTED = 1;
+  COMMAND_OUTCOME_REJECTED = 2;
+  COMMAND_OUTCOME_IN_PROGRESS = 3;
+  COMMAND_OUTCOME_COMPLETED = 4;
+  COMMAND_OUTCOME_FAILED = 5;
+}
+
+// ObserveRingRequest asks an Infra Controller for the current ring snapshot.
+message ObserveRingRequest {
+  // Optional ring identifier check; if set, must match the controller's ring_id.
+  string ring_id = 1;
+  // When true, closes and resets interval accumulators (arrivals, delay, energy, rejections)
+  // for the next control interval Delta.
+  bool reset_interval = 2;
+}
+
+// RingObservation captures the aggregated state of a single homogeneous ring
+// over the latest control interval Delta.
+message RingObservation {
+  string ring_id = 1;
+  double timestamp_s = 2;
+  int64 state_version = 3;
+
+  // Traffic and backlog metrics over the interval.
+  int64 recent_arrivals = 4;
+  int64 backlog_count = 5;
+  double backlog_max_age_s = 6;
+  double interval_delay_req_s = 7;
+  int64 interval_rejections = 8;
+
+  // Resource utilization across ready nodes in [0.0, 1.0].
+  double cpu_utilization = 9;
+  double memory_utilization = 10;
+
+  // Pool capacity, lifecycle counts, and quotas.
+  int32 ready_nodes = 11;
+  int32 provisioning_nodes = 12;
+  int32 draining_nodes = 13;
+  double est_remaining_boot_s = 14; // Max estimated boot time remaining across provisioning nodes.
+  int32 remaining_quota = 15; // Remaining quota of nodes that can be provisioned in this ring.
+  int32 min_nodes = 16;
+  int32 max_nodes = 17;
+  double boot_time_s = 18;
+
+  // Infrastructure cost over the interval.
+  double interval_energy_kwh = 19;
+  double interval_allocation_cost = 20;
+
+  // Action admissibility flags for masking.
+  bool can_scale_out = 21;
+  bool can_scale_in = 22;
+
+  // Number of scaling operations currently in progress in this ring.
+  int32 pending_operations = 23;
+}
+
+// ScalingCommand is issued by the Zone Controller to an Infra Controller.
+message ScalingCommand {
+  string command_id = 1;
+  int64 decision_id = 2;
+  string ring_id = 3;
+  ScalingActionKind action = 4;
+  int64 state_version = 5;
+  double issued_at_s = 6;
+  // Optional command expiration timestamp in epoch seconds (0 = no deadline).
+  double deadline_s = 7;
+}
+
+// ScalingResult is the receipt or terminal outcome of a ScalingCommand.
+message ScalingResult {
+  ScalingCommand command = 1;
+  CommandOutcome outcome = 2;
+  optional string reason = 3;
+  optional string node_name = 4;
+  optional double completed_at_s = 5;
+}
+
+// GetCommandStatusRequest reconciles a previously submitted command_id (e.g. after timeout).
+message GetCommandStatusRequest {
+  string command_id = 1;
+}
+
+// InfraControllerService is exposed by each Go Infra Controller
+// and consumed by the Python Zone Controller.
+service InfraControllerService {
+  rpc ObserveRing(ObserveRingRequest) returns (RingObservation);
+  rpc ExecuteScalingCommand(ScalingCommand) returns (ScalingResult);
+  rpc GetCommandStatus(GetCommandStatusRequest) returns (ScalingResult);
+}
