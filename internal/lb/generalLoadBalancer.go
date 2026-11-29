@@ -222,6 +222,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			mab.CancelDecision(reqID, mab.DecisionFailureReasonNoCandidateAfterFallback)
 		}
 
+		RingTelemetry.RecordRejection(targetTag)
 		log.Printf("[LB] No candidate available for function '%s' after fallback\n", funcName)
 		setHardwareNotSupported(c, funcName)
 		return nil
@@ -282,6 +283,8 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 		freeCpu = metric.FreeCPU - fun.CPUDemand
 	}
 	NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
+
+	c.Set(telemetryHandleKey, RingTelemetry.StartRequest(candidateTag))
 
 	log.Printf(
 		"[LB] Selected target for function '%s': selected_arm=%s execution_arm=%s fallback=%t fallback_reason=%s candidate=%s\n",
@@ -550,6 +553,7 @@ func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 		b.rings[tag] = NewHashRing(b.replicas)
 		b.architectures = append(b.architectures, tag)
 		b.rrIndexes[tag] = 0
+		RingTelemetry.EnsureRing(tag)
 
 		// Update MAB arms dynamically when a new tag appears.
 		log.Printf(

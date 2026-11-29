@@ -50,7 +50,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	// includes the memory freed by the function, once it's executed.
 	proxyConfig := middleware.ProxyConfig{
 		Balancer: balancer,
-		Skipper:  transferControlProxySkipper,
+		Skipper:  lbProxySkipper,
 
 		// We use ModifyResponse to process these headers
 		ModifyResponse: func(res *http.Response) error {
@@ -139,6 +139,9 @@ func StartReverseProxy(e *echo.Echo, region string) {
 		},
 	}
 
+	// Mount LB administrative telemetry routes before starting the proxy middleware.
+	RegisterTelemetryRoutes(e)
+
 	// This is where the custom proxy is configured, so that when no supported architectures are found,
 	// the system does not panic but instead returns an HTTP response with status code 429 – Too Many Requests
 	e.Use(proxyErrorMiddleware)
@@ -155,6 +158,10 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	if err := e.Start(fmt.Sprintf(":%d", portNumber)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		e.Logger.Fatal("shutting down the server")
 	}
+}
+
+func lbProxySkipper(c echo.Context) bool {
+	return transferControlProxySkipper(c) || telemetryProxySkipper(c)
 }
 
 func getTargets(region string) ([]*middleware.ProxyTarget, error) {

@@ -82,7 +82,9 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		// Remove the memory that this function will use (this will then be updated again once the function is executed)
 		freeCpu := NodeMetrics.metrics[candidate.Name].FreeCPU - fun.CPUDemand
 		NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
-
+		if tag := getTargetMachineTag(candidate); tag != "" {
+			c.Set(telemetryHandleKey, RingTelemetry.StartRequest(tag))
+		}
 	}
 	return candidate
 }

@@ -39,6 +39,20 @@ func setHardwareNotSupported(c echo.Context, functionName string) {
 // caught and converted into the appropriate HTTP response instead of propagating.
 func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) (err error) {
+		panicked := false
+
+		// Finalize per-ring request telemetry after panic recovery and proxy completion
+		// so in-flight counts never leak and rejection status codes are observed accurately.
+		defer func() {
+			if handle, ok := c.Get(telemetryHandleKey).(RingRequestHandle); ok {
+				status := c.Response().Status
+				rejected := panicked || err != nil ||
+					status == http.StatusTooManyRequests ||
+					status == http.StatusServiceUnavailable ||
+					status >= http.StatusBadGateway
+				RingTelemetry.FinishRequest(handle, rejected)
+			}
+		}()
 
 		// Deferred panic recovery: catches any panic that occurs during proxy execution.
 		// If a proxy error was previously set in the context by Next() (via setProxyError),
@@ -46,6 +60,7 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 		// If no proxy error was set, the panic is re-propagated so it is not silently swallowed.
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				panicked = true
 				status, ok := c.Get(proxyErrorStatusKey).(int)
 				if !ok {
 					// No proxy error was set: this is an unexpected panic, re-propagate it.
