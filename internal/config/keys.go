@@ -58,6 +58,7 @@ const REGISTRY_REMOTE_AREA = "registry.remote.area"
 
 // short period: retrieve information about nearby edge-servers
 const REG_NEARBY_INTERVAL = "registry.nearby.interval"
+const REG_NEIGHBORS_COUNT = "registry.neighbors.count"
 
 // long period for general monitoring inside the area
 const REG_MONITORING_INTERVAL = "registry.monitoring.interval"

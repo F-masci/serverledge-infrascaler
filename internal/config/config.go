@@ -78,6 +78,11 @@ func GetStringMapFloat64(key string) map[string]float64 {
 	return m
 }
 
+// Set overrides a configuration key at runtime.
+func Set(key string, value interface{}) {
+	viper.Set(key, value)
+}
+
 // ReadConfiguration reads a configuration file stored in one of the predefined paths.
 func ReadConfiguration(fileName string) {
 	// paths where the config file can be placed

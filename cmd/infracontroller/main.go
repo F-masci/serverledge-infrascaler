@@ -41,10 +41,15 @@ func main() {
 		busyWatts     float64
 		bootWatts     float64
 		drainWatts    float64
-		allocCostHr   float64
-		dockerImage   string
-		dockerNetwork string
-		dockerSocket  string
+		allocCostHr       float64
+		dockerImage       string
+		dockerNetwork     string
+		dockerNetworkMode string
+		dockerSocket      string
+		dockerGID         string
+		dockerSecurityOpt string
+		baseAPIPort       int
+		baseUDPPort       int
 	)
 
 	flag.StringVar(&configFile, "config", "", "optional Serverledge YAML config file")
@@ -68,12 +73,20 @@ func main() {
 	flag.Float64Var(&drainWatts, "drain-watts", 25.0, "power draw (W) of a node while draining")
 	flag.Float64Var(&allocCostHr, "alloc-cost-per-hour", 0.0, "optional non-energy allocation cost per node-hour")
 	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
-	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker network for provisioned worker containers")
+	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker bridge network for provisioned worker containers")
+	flag.StringVar(&dockerNetworkMode, "docker-network-mode", "", "optional Docker network mode (e.g. host)")
 	flag.StringVar(&dockerSocket, "docker-socket", "/var/run/docker.sock", "host Docker socket mounted into worker containers")
+	flag.StringVar(&dockerGID, "docker-gid", "", "optional numeric GID added via group_add for Docker socket access")
+	flag.StringVar(&dockerSecurityOpt, "docker-security-opt", "", "optional container security_opt (e.g. label=disable)")
+	flag.IntVar(&baseAPIPort, "base-api-port", 13320, "starting HTTP API port for provisioned worker containers")
+	flag.IntVar(&baseUDPPort, "base-udp-port", 19890, "starting UDP status port for provisioned worker containers")
 	flag.Parse()
 
 	if configFile != "" {
 		config.ReadConfiguration(configFile)
+	}
+	if etcdAddr != "" {
+		config.Set(config.ETCD_ADDRESS, etcdAddr)
 	}
 
 	// Register this Infra Controller in etcd under registry/<area>/__ic/<ring_id>/<key>
@@ -89,10 +102,19 @@ func main() {
 	}
 	defer func() { _ = registration.Deregister() }()
 
+	var securityOpts []string
+	if dockerSecurityOpt != "" {
+		securityOpts = append(securityOpts, dockerSecurityOpt)
+	}
 	provider, err := infracontroller.NewDockerNodeProvider(infracontroller.DockerProviderConfig{
 		Image:            dockerImage,
 		Network:          dockerNetwork,
+		NetworkMode:      dockerNetworkMode,
 		DockerSocketPath: dockerSocket,
+		DockerGID:        dockerGID,
+		SecurityOpt:      securityOpts,
+		BaseAPIPort:      baseAPIPort,
+		BaseUDPPort:      baseUDPPort,
 	})
 	if err != nil {
 		log.Fatalf("[InfraController] failed to create DockerNodeProvider: %v", err)

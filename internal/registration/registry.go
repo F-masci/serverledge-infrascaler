@@ -569,7 +569,11 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 	}
 
 	// Updates neighborInfo with the N closest nodes from serverMap
-	computeNearestNeighbors(2) //todo change this value
+	nNeighbors := config.GetInt(config.REG_NEIGHBORS_COUNT, 2)
+	if nNeighbors <= 0 {
+		nNeighbors = 2
+	}
+	computeNearestNeighbors(nNeighbors)
 }
 
 func GetNearestNeighbors() []NodeRegistration {
