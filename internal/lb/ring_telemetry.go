@@ -40,39 +40,62 @@ type RingRequestHandle struct {
 	SeqID  uint64
 }
 
+type inFlightRequest struct {
+	startedAt time.Time
+	sloTarget time.Duration
+}
+
 type ringTelemetryState struct {
 	windowStart        time.Time
 	lastIntegralAt     time.Time
 	recentArrivals     int64
 	intervalRejections int64
 	intervalDelayReqS  float64
-	inFlight           map[uint64]time.Time
+	inFlight           map[uint64]inFlightRequest
 }
 
 func newRingTelemetryState(now time.Time) *ringTelemetryState {
 	return &ringTelemetryState{
 		windowStart:    now,
 		lastIntegralAt: now,
-		inFlight:       make(map[uint64]time.Time),
+		inFlight:       make(map[uint64]inFlightRequest),
 	}
 }
 
-// advanceIntegral accumulates inFlight * dt into intervalDelayReqS up to now.
-func (s *ringTelemetryState) advanceIntegral(now time.Time) {
+// advanceIntegral accumulates per-request QoS delay into intervalDelayReqS up to now.
+// When sloMode is false, integrates all in-flight time (len(inFlight) * dt).
+// When sloMode is true, integrates only excess time beyond each request's sloTarget,
+// skipping functions that have no SLO configured (sloTarget <= 0).
+func (s *ringTelemetryState) advanceIntegral(now time.Time, sloMode bool) {
 	if !s.lastIntegralAt.IsZero() && now.After(s.lastIntegralAt) {
-		dt := now.Sub(s.lastIntegralAt).Seconds()
-		s.intervalDelayReqS += float64(len(s.inFlight)) * dt
+		if !sloMode {
+			dt := now.Sub(s.lastIntegralAt).Seconds()
+			s.intervalDelayReqS += float64(len(s.inFlight)) * dt
+		} else {
+			for _, req := range s.inFlight {
+				if req.sloTarget <= 0 {
+					continue
+				}
+				effStart := req.startedAt.Add(req.sloTarget)
+				if effStart.Before(s.lastIntegralAt) {
+					effStart = s.lastIntegralAt
+				}
+				if now.After(effStart) {
+					s.intervalDelayReqS += now.Sub(effStart).Seconds()
+				}
+			}
+		}
 	}
 	s.lastIntegralAt = now
 }
 
-func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) RingTelemetrySnapshot {
-	s.advanceIntegral(now)
+func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool, sloMode bool) RingTelemetrySnapshot {
+	s.advanceIntegral(now, sloMode)
 
 	var maxAgeS float64
-	for _, startedAt := range s.inFlight {
-		if now.After(startedAt) {
-			if age := now.Sub(startedAt).Seconds(); age > maxAgeS {
+	for _, req := range s.inFlight {
+		if now.After(req.startedAt) {
+			if age := now.Sub(req.startedAt).Seconds(); age > maxAgeS {
 				maxAgeS = age
 			}
 		}
@@ -111,6 +134,7 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) 
 type RingTelemetryTracker struct {
 	mu      sync.Mutex
 	nextSeq uint64
+	sloMode bool
 	rings   map[string]*ringTelemetryState
 }
 
@@ -119,6 +143,14 @@ func NewRingTelemetryTracker() *RingTelemetryTracker {
 	return &RingTelemetryTracker{
 		rings: make(map[string]*ringTelemetryState),
 	}
+}
+
+// SetSLOMode enables or disables per-function SLO-excess delay integration.
+// When enabled, requests from functions without an SLO (sloTarget <= 0) are not counted.
+func (t *RingTelemetryTracker) SetSLOMode(enabled bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sloMode = enabled
 }
 
 // RingTelemetry is the package-level tracker used by the running load balancer.
@@ -145,20 +177,29 @@ func (t *RingTelemetryTracker) EnsureRing(ringID string) {
 
 // StartRequest records the arrival of a request on ringID and returns a handle
 // that must be passed to FinishRequest when the request completes.
-func (t *RingTelemetryTracker) StartRequest(ringID string) RingRequestHandle {
+// An optional per-function sloTarget duration may be supplied; when > 0, SLO mode is activated.
+func (t *RingTelemetryTracker) StartRequest(ringID string, sloTarget ...time.Duration) RingRequestHandle {
 	if ringID == "" {
 		return RingRequestHandle{}
 	}
+	var slo time.Duration
+	if len(sloTarget) > 0 && sloTarget[0] > 0 {
+		slo = sloTarget[0]
+	}
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if slo > 0 {
+		t.sloMode = true
+	}
 	now := time.Now()
 	state := t.getOrCreateLocked(ringID, now)
-	state.advanceIntegral(now)
+	state.advanceIntegral(now, t.sloMode)
 
 	t.nextSeq++
 	seq := t.nextSeq
-	state.inFlight[seq] = now
+	state.inFlight[seq] = inFlightRequest{startedAt: now, sloTarget: slo}
 	state.recentArrivals++
 
 	return RingRequestHandle{
@@ -180,26 +221,37 @@ func (t *RingTelemetryTracker) FinishRequest(handle RingRequestHandle, rejected 
 	if !ok {
 		return
 	}
-	state.advanceIntegral(now)
+	state.advanceIntegral(now, t.sloMode)
+	req, exists := state.inFlight[handle.SeqID]
 	delete(state.inFlight, handle.SeqID)
-	if rejected {
+	if rejected && (!t.sloMode || (exists && req.sloTarget > 0)) {
 		state.intervalRejections++
 	}
 }
 
 // RecordRejection records a request rejected at LB admission (before reaching a backend node).
-func (t *RingTelemetryTracker) RecordRejection(ringID string) {
+func (t *RingTelemetryTracker) RecordRejection(ringID string, sloTarget ...time.Duration) {
 	if ringID == "" {
 		return
 	}
+	var slo time.Duration
+	if len(sloTarget) > 0 && sloTarget[0] > 0 {
+		slo = sloTarget[0]
+	}
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if slo > 0 {
+		t.sloMode = true
+	}
 	now := time.Now()
 	state := t.getOrCreateLocked(ringID, now)
-	state.advanceIntegral(now)
+	state.advanceIntegral(now, t.sloMode)
 	state.recentArrivals++
-	state.intervalRejections++
+	if !t.sloMode || slo > 0 {
+		state.intervalRejections++
+	}
 }
 
 // SnapshotRing returns the current telemetry snapshot for ringID.
@@ -213,7 +265,7 @@ func (t *RingTelemetryTracker) SnapshotRing(ringID string, reset bool) RingTelem
 	if !ok {
 		return RingTelemetrySnapshot{RingID: ringID}
 	}
-	return state.snapshot(ringID, now, reset)
+	return state.snapshot(ringID, now, reset, t.sloMode)
 }
 
 // SnapshotAll returns telemetry snapshots for all tracked rings at a common timestamp.
@@ -224,7 +276,7 @@ func (t *RingTelemetryTracker) SnapshotAll(reset bool) ZoneTelemetrySnapshot {
 	now := time.Now()
 	rings := make(map[string]RingTelemetrySnapshot, len(t.rings))
 	for ringID, state := range t.rings {
-		rings[ringID] = state.snapshot(ringID, now, reset)
+		rings[ringID] = state.snapshot(ringID, now, reset, t.sloMode)
 	}
 	return ZoneTelemetrySnapshot{
 		TimestampS: float64(now.UnixNano()) / 1e9,

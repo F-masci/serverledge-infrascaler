@@ -83,7 +83,7 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		freeCpu := NodeMetrics.metrics[candidate.Name].FreeCPU - fun.CPUDemand
 		NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
 		if tag := getTargetMachineTag(candidate); tag != "" {
-			c.Set(telemetryHandleKey, RingTelemetry.StartRequest(tag))
+			c.Set(telemetryHandleKey, RingTelemetry.StartRequest(tag, time.Duration(fun.SLOTargetS*float64(time.Second))))
 		}
 	}
 	return candidate

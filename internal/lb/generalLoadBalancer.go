@@ -222,7 +222,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			mab.CancelDecision(reqID, mab.DecisionFailureReasonNoCandidateAfterFallback)
 		}
 
-		RingTelemetry.RecordRejection(targetTag)
+		RingTelemetry.RecordRejection(targetTag, time.Duration(fun.SLOTargetS*float64(time.Second)))
 		log.Printf("[LB] No candidate available for function '%s' after fallback\n", funcName)
 		setHardwareNotSupported(c, funcName)
 		return nil
@@ -284,7 +284,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	}
 	NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
 
-	c.Set(telemetryHandleKey, RingTelemetry.StartRequest(candidateTag))
+	c.Set(telemetryHandleKey, RingTelemetry.StartRequest(candidateTag, time.Duration(fun.SLOTargetS*float64(time.Second))))
 
 	log.Printf(
 		"[LB] Selected target for function '%s': selected_arm=%s execution_arm=%s fallback=%t fallback_reason=%s candidate=%s\n",

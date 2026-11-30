@@ -29,6 +29,9 @@ type Function struct {
 	// TagPattern is a regex/wildcard-like requirement over node machine_tag.
 	// Example: "*/gpu/nvidia" or ".*/gpu/nvidia$".
 	TagPattern string `json:"tag_pattern,omitempty"`
+	// SLOTargetS is the optional per-function SLO latency target in seconds.
+	// When > 0, ring telemetry integrates only excess delay beyond this threshold.
+	SLOTargetS float64 `json:"slo_target_s,omitempty"`
 }
 
 func (f *Function) getEtcdKey() string {

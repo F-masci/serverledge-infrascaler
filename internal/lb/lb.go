@@ -139,6 +139,9 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	}
 
 	// Mount LB administrative telemetry routes before starting the proxy middleware.
+	if config.GetBool(config.LB_TELEMETRY_SLO_MODE, false) {
+		RingTelemetry.SetSLOMode(true)
+	}
 	RegisterTelemetryRoutes(e)
 
 	// This is where the custom proxy is configured, so that when no supported architectures are found,
