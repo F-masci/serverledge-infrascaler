@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/registration"
+	"google.golang.org/grpc"
+)
+
+// main parses CLI flags, initializes the per-ring Infra Controller and DockerNodeProvider,
+// synchronizes initial ring membership from etcd, and serves InfraControllerService over gRPC.
+func main() {
+	var (
+		configFile    string
+		listenAddr    string
+		area          string
+		ringID        string
+		arch          string
+		lbURL         string
+		etcdAddr      string
+		minNodes      int
+		maxNodes      int
+		bootTime      time.Duration
+		bootTimeout   time.Duration
+		drainTimeout  time.Duration
+		cooldown      time.Duration
+		nodeMemMB     int64
+		nodeCPUs      float64
+		idleWatts     float64
+		busyWatts     float64
+		bootWatts     float64
+		drainWatts    float64
+		allocCostHr   float64
+		dockerImage   string
+		dockerNetwork string
+		dockerSocket  string
+	)
+
+	flag.StringVar(&configFile, "config", "", "optional Serverledge YAML config file")
+	flag.StringVar(&listenAddr, "listen", ":50051", "gRPC listen address (host:port)")
+	flag.StringVar(&area, "area", "ROME", "Serverledge registry area")
+	flag.StringVar(&ringID, "ring-id", "amd64", "machine_tag / ring identifier managed by this controller")
+	flag.StringVar(&arch, "arch", "", "physical CPU architecture of the pool (defaults to local GOARCH)")
+	flag.StringVar(&lbURL, "lb-url", "http://127.0.0.1:1323", "Load Balancer HTTP base URL for /telemetry/rings")
+	flag.StringVar(&etcdAddr, "etcd", "127.0.0.1:2379", "etcd endpoint passed to provisioned worker nodes")
+	flag.IntVar(&minNodes, "min-nodes", 1, "minimum number of ready nodes in the pool")
+	flag.IntVar(&maxNodes, "max-nodes", 4, "maximum acquirable node quota in the pool")
+	flag.DurationVar(&bootTime, "boot-time", 15*time.Second, "expected node boot duration for est_remaining_boot_s")
+	flag.DurationVar(&bootTimeout, "boot-timeout", 60*time.Second, "maximum wait for a provisioned node to register in etcd")
+	flag.DurationVar(&drainTimeout, "drain-timeout", 30*time.Second, "maximum wait for in-flight requests to drain during scale-in")
+	flag.DurationVar(&cooldown, "cooldown", 0, "minimum interval between consecutive scaling transitions")
+	flag.Int64Var(&nodeMemMB, "node-memory-mb", 1024, "memory capacity (MB) per provisioned worker node")
+	flag.Float64Var(&nodeCPUs, "node-cpus", 2.0, "CPU capacity (cores) per provisioned worker node")
+	flag.Float64Var(&idleWatts, "idle-watts", 20.0, "idle power draw (W) of a ready node")
+	flag.Float64Var(&busyWatts, "busy-watts", 60.0, "full-load power draw (W) of a ready node")
+	flag.Float64Var(&bootWatts, "boot-watts", 45.0, "power draw (W) of a node while booting")
+	flag.Float64Var(&drainWatts, "drain-watts", 25.0, "power draw (W) of a node while draining")
+	flag.Float64Var(&allocCostHr, "alloc-cost-per-hour", 0.0, "optional non-energy allocation cost per node-hour")
+	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
+	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker network for provisioned worker containers")
+	flag.StringVar(&dockerSocket, "docker-socket", "/var/run/docker.sock", "host Docker socket mounted into worker containers")
+	flag.Parse()
+
+	if configFile != "" {
+		config.ReadConfiguration(configFile)
+	}
+
+	// Register this Infra Controller in etcd under registry/<area>/__ic/<ring_id>/<key>
+	// just like the Load Balancer registers under __lb.
+	node.LocalNode = node.NewRandomIdentifier(area)
+	node.LocalNode.MachineTag = ringID
+	if arch != "" {
+		node.LocalNode.Arch = arch
+	}
+	grpcPort := parseListenPort(listenAddr)
+	if err := registration.RegisterInfraController(grpcPort); err != nil {
+		log.Fatalf("[InfraController] failed to register in etcd: %v", err)
+	}
+	defer func() { _ = registration.Deregister() }()
+
+	provider, err := infracontroller.NewDockerNodeProvider(infracontroller.DockerProviderConfig{
+		Image:            dockerImage,
+		Network:          dockerNetwork,
+		DockerSocketPath: dockerSocket,
+	})
+	if err != nil {
+		log.Fatalf("[InfraController] failed to create DockerNodeProvider: %v", err)
+	}
+	defer func() { _ = provider.Close() }()
+
+	cfg := infracontroller.Config{
+		Area:         area,
+		RingID:       ringID,
+		Arch:         arch,
+		MinNodes:     minNodes,
+		MaxNodes:     maxNodes,
+		BootTime:     bootTime,
+		BootTimeout:  bootTimeout,
+		DrainTimeout: drainTimeout,
+		Cooldown:     cooldown,
+		LBBaseURL:    lbURL,
+		EtcdAddress:  etcdAddr,
+		NodeMemoryMB: nodeMemMB,
+		NodeCPUs:     nodeCPUs,
+		Power: infracontroller.PowerProfile{
+			IdleWatts:                 idleWatts,
+			BusyWatts:                 busyWatts,
+			BootWatts:                 bootWatts,
+			DrainWatts:                drainWatts,
+			AllocationCostPerNodeHour: allocCostHr,
+		},
+	}
+
+	controller, err := infracontroller.NewController(cfg, provider)
+	if err != nil {
+		log.Fatalf("[InfraController] failed to initialize controller: %v", err)
+	}
+	defer controller.Close()
+
+	// Import any worker nodes already registered in etcd for this ring before serving RPCs.
+	syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := controller.SyncInitialNodes(syncCtx); err != nil {
+		log.Printf("[InfraController][%s] initial etcd sync warning: %v", ringID, err)
+	}
+	syncCancel()
+
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("[InfraController] failed to listen on %s: %v", listenAddr, err)
+	}
+
+	grpcServer := grpc.NewServer()
+	infracontroller.RegisterGRPCService(grpcServer, controller)
+
+	// Shut down the gRPC server gracefully on SIGINT/SIGTERM while letting in-flight work finish.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-sigCh
+		log.Printf("[InfraController][%s] received %s, shutting down...", ringID, sig)
+		grpcServer.GracefulStop()
+	}()
+
+	log.Printf("[InfraController][%s] serving gRPC on %s (area=%s, min=%d, max=%d)", ringID, listenAddr, area, minNodes, maxNodes)
+	if err := grpcServer.Serve(listener); err != nil {
+		log.Fatalf("[InfraController] gRPC server error: %v", err)
+	}
+}
+
+// parseListenPort extracts the TCP port number from a host:port listen address.
+func parseListenPort(listenAddr string) int {
+	_, portStr, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return 50051
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 {
+		return 50051
+	}
+	return port
+}

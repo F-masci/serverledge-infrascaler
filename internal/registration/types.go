@@ -12,10 +12,11 @@ var IdRegistrationErr = errors.New("etcd error: could not complete the registrat
 
 type NodeRegistration struct {
 	node.NodeID
-	IPAddress      string
-	APIPort        int
-	UDPPort        int
-	IsLoadBalancer bool
+	IPAddress         string
+	APIPort           int
+	UDPPort           int
+	IsLoadBalancer    bool
+	IsInfraController bool
 }
 
 type StatusInformation struct {

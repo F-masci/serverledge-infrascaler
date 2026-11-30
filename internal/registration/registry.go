@@ -22,8 +22,6 @@ import (
 	"golang.org/x/net/context"
 )
 
-const registryBaseDirectory = "registry"
-const registryLoadBalancerDirectory = "__lb"
 const etcdLeaseTTL = 120
 
 var mutex sync.RWMutex
@@ -50,28 +48,13 @@ func (r *NodeRegistration) routingTag() string {
 	return r.NodeID.Arch
 }
 
-// I think I have to modify this
-func (r *NodeRegistration) toEtcdKey() (key string) {
-	tag := r.routingTag()
-
-	if r.IsLoadBalancer {
-		return fmt.Sprintf("%s/%s/%s/%s/%s", registryBaseDirectory, r.Area, registryLoadBalancerDirectory, tag, r.Key)
-	}
-
-	return fmt.Sprintf("%s/%s/%s/%s", registryBaseDirectory, r.Area, tag, r.Key)
-}
-
 func (r *NodeRegistration) APIUrl() (url string) {
 	return fmt.Sprintf("http://%s:%d", r.IPAddress, r.APIPort)
 }
 
-func areaEtcdKey(area string) string {
-	return fmt.Sprintf("%s/%s/", registryBaseDirectory, area)
-}
-
-// I think that I have to modify this
-// RegisterNode make a registration to the local Area
-func registerToEtcd(asLoadBalancer bool) error {
+// registerToEtcd registers the local process in etcd according to target, attaches
+// a lease, and starts a background keep-alive goroutine.
+func registerToEtcd(target registrationTarget) error {
 	log.Printf("Registration for node: %s\n", node.LocalNode)
 
 	defaultAddressStr := "127.0.0.1"
@@ -86,7 +69,8 @@ func registerToEtcd(asLoadBalancer bool) error {
 		return UnavailableClientErr
 	}
 
-	ctx, _ := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	resp, err := etcdClient.Grant(ctx, etcdLeaseTTL)
 	if err != nil {
 		log.Fatalf("Could not grant lease: %v", err)
@@ -102,8 +86,6 @@ func registerToEtcd(asLoadBalancer bool) error {
 	leaseMu.Unlock()
 
 	registeredLocalIP := config.GetString(config.API_IP, defaultAddressStr)
-	apiPort := config.GetInt(config.API_PORT, 1323)
-	udpPort := config.GetInt(config.LISTEN_UDP_PORT, 9876)
 	arch := node.LocalNode.Arch
 	if arch == "" {
 		arch = runtime.GOARCH
@@ -120,18 +102,17 @@ func registerToEtcd(asLoadBalancer bool) error {
 	node.LocalNode.Arch = arch
 	node.LocalNode.MachineTag = machineTag
 
-	payload := fmt.Sprintf("%s;%d;%d;%s;%s", registeredLocalIP, apiPort, udpPort, arch, machineTag)
-
-	SelfRegistration = &NodeRegistration{
-		NodeID:         node.LocalNode,
-		IPAddress:      registeredLocalIP,
-		APIPort:        apiPort,
-		UDPPort:        udpPort,
-		IsLoadBalancer: asLoadBalancer,
+	reg := &NodeRegistration{
+		NodeID:    node.LocalNode,
+		IPAddress: registeredLocalIP,
 	}
+	target.configure(reg)
+	SelfRegistration = reg
 
-	// save couple (id, hostport) to the correct Area-dir on etcd
-	etcdKey := SelfRegistration.toEtcdKey()
+	payload := fmt.Sprintf("%s;%d;%d;%s;%s", reg.IPAddress, reg.APIPort, reg.UDPPort, arch, machineTag)
+
+	// Save component registration under the target's etcd namespace with the active lease.
+	etcdKey := target.etcdKey(reg)
 	log.Printf("Registering to etcd: %s\n", etcdKey)
 	_, err = etcdClient.Put(ctx, etcdKey, payload, clientv3.WithLease(etcdLease))
 	if err != nil {
@@ -155,13 +136,20 @@ func registerToEtcd(asLoadBalancer bool) error {
 	return nil
 }
 
-// RegisterNode make a registration to the local Area
+// RegisterNode registers this process as a worker node in the local Area.
 func RegisterNode() error {
-	return registerToEtcd(false)
+	return registerToEtcd(workerRegistrationTarget{})
 }
 
+// RegisterLoadBalancer registers this process as a Load Balancer under __lb.
 func RegisterLoadBalancer() error {
-	return registerToEtcd(true)
+	return registerToEtcd(loadBalancerRegistrationTarget{})
+}
+
+// RegisterInfraController registers this process as a per-ring Infra Controller
+// under registry/<area>/__ic/<ring_id>/<key> advertising its gRPC listen port.
+func RegisterInfraController(grpcPort int) error {
+	return registerToEtcd(infraControllerRegistrationTarget{grpcPort: grpcPort})
 }
 
 func keepAliveLease(leaseID clientv3.LeaseID) {
@@ -219,12 +207,12 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 	}, nil
 }
 
-// GetNodesInArea is used to obtain the list of  other server's addresses under a specific local Area
+// GetNodesInArea is used to obtain the list of other server's addresses under a specific local Area
 func GetNodesInArea(area string, includeSelf bool, limit int64) (map[string]NodeRegistration, error) {
 	baseDir := areaEtcdKey(area)
-	lbPrefix := path.Join(baseDir, registryLoadBalancerDirectory)
 
-	ctx, _ := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 
 	if limit < 0 {
 		limit = 0 // no limit
@@ -237,8 +225,8 @@ func GetNodesInArea(area string, includeSelf bool, limit int64) (map[string]Node
 
 	servers := make(map[string]NodeRegistration)
 	for _, s := range resp.Kvs {
-		if strings.HasPrefix(string(s.Key), lbPrefix) {
-			// skip LB
+		if isSystemComponentKey(baseDir, string(s.Key)) {
+			// skip LB and Infra Controllers
 			continue
 		}
 		key := path.Base(string(s.Key))
@@ -340,7 +328,6 @@ func WatchAreaNodes(ctx context.Context, area string) (<-chan struct{}, error) {
 	}
 
 	baseDir := areaEtcdKey(area)
-	lbPrefix := path.Join(baseDir, registryLoadBalancerDirectory)
 	// Buffer size 1 coalesces bursts of rapid etcd events into a single pending
 	// notification without blocking the watch goroutine.
 	events := make(chan struct{}, 1)
@@ -361,10 +348,10 @@ func WatchAreaNodes(ctx context.Context, area string) (<-chan struct{}, error) {
 					}
 					break
 				}
-				// Ignore load balancer registrations under registry/<area>/__lb.
+				// Ignore control-plane registrations under __lb and __ic.
 				relevant := false
 				for _, ev := range wresp.Events {
-					if !strings.HasPrefix(string(ev.Kv.Key), lbPrefix) {
+					if !isSystemComponentKey(baseDir, string(ev.Kv.Key)) {
 						relevant = true
 						break
 					}

@@ -3,7 +3,6 @@ package lb
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -304,30 +303,15 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 	currentTargets = targets
 }
 
+// GetSingleTargetInfo queries GET /status on target via the shared registration.FetchNodeStatus helper.
 func GetSingleTargetInfo(target *middleware.ProxyTarget) *registration.StatusInformation {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 
-	// Build the status URL and GET request to the target (not using UDP best-effort implementation)
-	targetUrl := fmt.Sprintf("%s/status", target.URL)
-
-	resp, err := http.Get(targetUrl)
+	statusInfo, err := registration.FetchNodeStatus(ctx, nil, target.URL.String())
 	if err != nil {
 		log.Printf("Failed to get status from target %s: %v", target.Name, err)
 		return nil
 	}
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			log.Printf("Failed to close response body: %v", err)
-		}
-	}(resp.Body)
-
-	// Decode the JSON response to obtain the StatusInfo data structure
-	var statusInfo registration.StatusInformation
-	err = json.NewDecoder(resp.Body).Decode(&statusInfo)
-	if err != nil {
-		log.Printf("Failed to decode status response from target %s: %v", target.Name, err)
-		return nil
-	}
-
-	return &statusInfo
+	return statusInfo
 }

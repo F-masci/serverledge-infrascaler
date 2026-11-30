@@ -1,0 +1,526 @@
+package test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/api"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	"github.com/serverledge-faas/serverledge/internal/lb"
+	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
+	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/utils"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+// fakeNodeProvider is an in-memory NodeProvider recording provision and terminate calls.
+type fakeNodeProvider struct {
+	mu          sync.Mutex
+	provisioned []infracontroller.ProvisionSpec
+	terminated  []infracontroller.NodeRef
+	onProvision func(spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error)
+	onTerminate func(ref infracontroller.NodeRef) error
+}
+
+// ProvisionNode records the request and delegates to onProvision if configured.
+func (p *fakeNodeProvider) ProvisionNode(_ context.Context, spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
+	p.mu.Lock()
+	p.provisioned = append(p.provisioned, spec)
+	fn := p.onProvision
+	p.mu.Unlock()
+
+	if fn != nil {
+		return fn(spec)
+	}
+	return infracontroller.NodeRef{NodeName: spec.NodeName, ProviderID: "prov-" + spec.NodeName}, nil
+}
+
+// TerminateNode records the termination call and delegates to onTerminate if configured.
+func (p *fakeNodeProvider) TerminateNode(_ context.Context, ref infracontroller.NodeRef) error {
+	p.mu.Lock()
+	p.terminated = append(p.terminated, ref)
+	fn := p.onTerminate
+	p.mu.Unlock()
+
+	if fn != nil {
+		return fn(ref)
+	}
+	return nil
+}
+
+// ProvisionCount returns how many times ProvisionNode has been invoked.
+func (p *fakeNodeProvider) ProvisionCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.provisioned)
+}
+
+// TerminatedNames returns the list of node names passed to TerminateNode.
+func (p *fakeNodeProvider) TerminatedNames() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, len(p.terminated))
+	for i, r := range p.terminated {
+		out[i] = r.NodeName
+	}
+	return out
+}
+
+// deleteEtcdTestKey removes a single key from etcd on a best-effort basis.
+func deleteEtcdTestKey(key string) {
+	client, err := utils.GetEtcdClient()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = client.Delete(ctx, key)
+}
+
+// startTestInfraGRPCServer spins up a real gRPC server over a local ephemeral TCP port
+// and returns a connected InfraControllerServiceClient with automatic cleanup.
+func startTestInfraGRPCServer(t *testing.T, ctrl *infracontroller.Controller) infrascalerv1.InfraControllerServiceClient {
+	t.Helper()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	infracontroller.RegisterGRPCService(srv, ctrl)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.GracefulStop()
+		_ = lis.Close()
+	})
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("failed to dial test gRPC server: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return infrascalerv1.NewInfraControllerServiceClient(conn)
+}
+
+// waitForInfraCommandOutcome polls GetCommandStatus until the command reaches want or times out.
+func waitForInfraCommandOutcome(t *testing.T, client infrascalerv1.InfraControllerServiceClient, commandID string, want infrascalerv1.CommandOutcome, timeout time.Duration) *infrascalerv1.ScalingResult {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		res, err := client.GetCommandStatus(context.Background(), &infrascalerv1.GetCommandStatusRequest{CommandId: commandID})
+		if err == nil && res.Outcome == want {
+			return res
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	res, err := client.GetCommandStatus(context.Background(), &infrascalerv1.GetCommandStatusRequest{CommandId: commandID})
+	t.Fatalf("timed out waiting for command %s to reach %v (last=%v, err=%v)", commandID, want, res, err)
+	return nil
+}
+
+// TestInfraControllerScaleOutIdempotencyAndQuota verifies scale-out reservation,
+// command_id deduplication on retries, quota rejection, and etcd-backed promotion to READY.
+func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
+	area := fmt.Sprintf("IC-OUT-%d", time.Now().UnixNano())
+	publishTestPeer(t, area, "node-initial", "arm64", "arm64", "127.0.0.1:19001", 0)
+
+	releaseBoot := make(chan struct{})
+	prov := &fakeNodeProvider{
+		onProvision: func(spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
+			go func() {
+				<-releaseBoot
+				publishTestPeer(t, spec.Area, spec.NodeName, spec.RingID, spec.Arch, "127.0.0.1:19002", 0)
+			}()
+			return infracontroller.NodeRef{NodeName: spec.NodeName, ProviderID: "ctr-" + spec.NodeName}, nil
+		},
+	}
+
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "arm64",
+		Arch:              "arm64",
+		MinNodes:          1,
+		MaxNodes:          2,
+		BootTime:          5 * time.Second,
+		BootTimeout:       2 * time.Second,
+		DrainPollInterval: 15 * time.Millisecond,
+	}, prov)
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+
+	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	// First scale-out should be accepted and immediately reserve the last quota slot.
+	cmd1 := &infrascalerv1.ScalingCommand{
+		CommandId:  "ROME-cmd-1",
+		DecisionId: 1,
+		RingId:     "arm64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	}
+	res1, err := client.ExecuteScalingCommand(context.Background(), cmd1)
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(cmd1) failed: %v", err)
+	}
+	if res1.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED for cmd1, got %v", res1.Outcome)
+	}
+
+	// Retrying the exact same command_id must be idempotent and never trigger a second provision.
+	retryRes, err := client.ExecuteScalingCommand(context.Background(), cmd1)
+	if err != nil {
+		t.Fatalf("retry ExecuteScalingCommand(cmd1) failed: %v", err)
+	}
+	if retryRes.GetNodeName() != res1.GetNodeName() {
+		t.Fatalf("expected idempotent node_name %q, got %q", res1.GetNodeName(), retryRes.GetNodeName())
+	}
+
+	// Quota is now exhausted (1 ready + 1 provisioning == max 2), so a new scale-out must be REJECTED.
+	cmd2 := &infrascalerv1.ScalingCommand{
+		CommandId:  "ROME-cmd-2",
+		DecisionId: 2,
+		RingId:     "arm64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	}
+	res2, err := client.ExecuteScalingCommand(context.Background(), cmd2)
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(cmd2) failed: %v", err)
+	}
+	if res2.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED when quota exhausted, got %v", res2.Outcome)
+	}
+
+	// ObserveRing while provisioning must show 1 ready, 1 provisioning, 0 quota, positive boot estimate.
+	obsMid, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "arm64"})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obsMid.ReadyNodes != 1 || obsMid.ProvisioningNodes != 1 || obsMid.RemainingQuota != 0 || obsMid.CanScaleOut {
+		t.Fatalf("unexpected mid-boot observation: ready=%d prov=%d quota=%d canOut=%v",
+			obsMid.ReadyNodes, obsMid.ProvisioningNodes, obsMid.RemainingQuota, obsMid.CanScaleOut)
+	}
+	if obsMid.EstRemainingBootS <= 0 {
+		t.Fatalf("expected positive est_remaining_boot_s while provisioning, got %f", obsMid.EstRemainingBootS)
+	}
+
+	// Allow the new node to register in etcd and verify cmd1 reaches COMPLETED.
+	close(releaseBoot)
+	doneRes := waitForInfraCommandOutcome(t, client, "ROME-cmd-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 2*time.Second)
+	if doneRes.CompletedAtS == nil || *doneRes.CompletedAtS <= 0 {
+		t.Fatalf("expected completed_at_s to be set, got %+v", doneRes)
+	}
+	if prov.ProvisionCount() != 1 {
+		t.Fatalf("expected exactly 1 ProvisionNode call despite retry, got %d", prov.ProvisionCount())
+	}
+
+	obsAfter, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "arm64"})
+	if err != nil {
+		t.Fatalf("ObserveRing after boot failed: %v", err)
+	}
+	if obsAfter.ReadyNodes != 2 || obsAfter.ProvisioningNodes != 0 || obsAfter.RemainingQuota != 0 {
+		t.Fatalf("unexpected post-boot observation: ready=%d prov=%d quota=%d",
+			obsAfter.ReadyNodes, obsAfter.ProvisioningNodes, obsAfter.RemainingQuota)
+	}
+}
+
+// TestInfraControllerScaleInDeterministicSelectionAndDrain verifies ObserveRing (etcd + nodes + LB telemetry + energy),
+// deterministic lowest-load node selection, HTTP graceful drain polling, termination, and min_nodes enforcement.
+func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
+	area := fmt.Sprintf("IC-IN-%d", time.Now().UnixNano())
+
+	// Fake node A: heavily loaded (2 in-flight, 80% CPU).
+	nodeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			_ = json.NewEncoder(w).Encode(registration.StatusInformation{
+				TotalCPU:         4.0,
+				UsedCPU:          3.2,
+				TotalMemory:      1024,
+				AvailableMemory:  256,
+				InFlightRequests: 2,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(nodeA.Close)
+
+	// Fake node B: lightly loaded (0 in-flight, 10% CPU) with simulated 2-poll drain sequence.
+	var drainPostCalled atomic.Bool
+	var drainPolls atomic.Int32
+	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			_ = json.NewEncoder(w).Encode(registration.StatusInformation{
+				TotalCPU:         4.0,
+				UsedCPU:          0.4,
+				TotalMemory:      1024,
+				AvailableMemory:  900,
+				InFlightRequests: 0,
+			})
+		case "/drain":
+			if r.Method == http.MethodPost {
+				drainPostCalled.Store(true)
+				// Report 1 residual request initially so the controller exercises GET /drain polling.
+				_ = json.NewEncoder(w).Encode(api.DrainResponse{
+					Draining:         true,
+					Deregistered:     true,
+					InFlightRequests: 1,
+					Drained:          false,
+				})
+				return
+			}
+			// On GET /drain, keep 1 request in flight on poll 1 and report drained on poll 2.
+			n := drainPolls.Add(1)
+			remaining := int64(1)
+			if n >= 2 {
+				remaining = 0
+			}
+			_ = json.NewEncoder(w).Encode(api.DrainResponse{
+				Draining:         true,
+				Deregistered:     true,
+				InFlightRequests: remaining,
+				Drained:          remaining == 0,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(nodeB.Close)
+
+	// Fake Load Balancer serving /telemetry/rings/amd64.
+	var lbResetSeen atomic.Bool
+	fakeLB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("reset") == "true" {
+			lbResetSeen.Store(true)
+		}
+		_ = json.NewEncoder(w).Encode(lb.RingTelemetrySnapshot{
+			RingID:             "amd64",
+			RecentArrivals:     15,
+			BacklogCount:       2,
+			BacklogMaxAgeS:     0.75,
+			IntervalDelayReqS:  4.5,
+			IntervalRejections: 1,
+		})
+	}))
+	t.Cleanup(fakeLB.Close)
+
+	publishTestPeer(t, area, "node-a", "amd64", "amd64", strings.TrimPrefix(nodeA.URL, "http://"), 0)
+	nodeBKey := publishTestPeer(t, area, "node-b", "amd64", "amd64", strings.TrimPrefix(nodeB.URL, "http://"), 0)
+
+	prov := &fakeNodeProvider{
+		onTerminate: func(ref infracontroller.NodeRef) error {
+			if ref.NodeName == "node-b" {
+				deleteEtcdTestKey(nodeBKey)
+			}
+			return nil
+		},
+	}
+
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          1,
+		MaxNodes:          3,
+		DrainTimeout:      2 * time.Second,
+		DrainPollInterval: 15 * time.Millisecond,
+		LBBaseURL:         fakeLB.URL,
+		Power: infracontroller.PowerProfile{
+			IdleWatts:                 20,
+			BusyWatts:                 80,
+			BootWatts:                 50,
+			DrainWatts:                25,
+			AllocationCostPerNodeHour: 0.1,
+		},
+	}, prov)
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+
+	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	// Let a brief time elapse so energy integration accumulates > 0 kWh.
+	time.Sleep(25 * time.Millisecond)
+
+	// ObserveRing populates node utilization (needed for lowest-load selection) and fetches LB telemetry.
+	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{
+		RingId:        "amd64",
+		ResetInterval: true,
+	})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if !lbResetSeen.Load() {
+		t.Fatal("expected ObserveRing(reset_interval=true) to pass reset=true to LB telemetry")
+	}
+	if obs.RecentArrivals != 15 || obs.BacklogCount != 2 || obs.IntervalRejections != 1 {
+		t.Fatalf("unexpected LB traffic fields in RingObservation: %+v", obs)
+	}
+	if obs.IntervalEnergyKwh <= 0 || obs.IntervalAllocationCost <= 0 {
+		t.Fatalf("expected positive energy and allocation cost, got energy=%g alloc=%g", obs.IntervalEnergyKwh, obs.IntervalAllocationCost)
+	}
+	if !obs.CanScaleIn || !obs.CanScaleOut {
+		t.Fatalf("expected both scale-in and scale-out admissible with 2/3 nodes, got out=%v in=%v", obs.CanScaleOut, obs.CanScaleIn)
+	}
+
+	// Issue SCALE_IN: must deterministically select node-b (0 in-flight vs 2 in-flight on node-a).
+	res, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "ROME-in-1",
+		DecisionId: 10,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(SCALE_IN) failed: %v", err)
+	}
+	if res.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED for SCALE_IN, got %v", res.Outcome)
+	}
+	if res.GetNodeName() != "node-b" {
+		t.Fatalf("expected lowest-load candidate node-b, got %q", res.GetNodeName())
+	}
+
+	waitForInfraCommandOutcome(t, client, "ROME-in-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 2*time.Second)
+
+	if !drainPostCalled.Load() {
+		t.Fatal("expected POST /drain to be called on node-b")
+	}
+	if drainPolls.Load() < 2 {
+		t.Fatalf("expected GET /drain polling until Drained=true, got %d polls", drainPolls.Load())
+	}
+	terminated := prov.TerminatedNames()
+	if len(terminated) != 1 || terminated[0] != "node-b" {
+		t.Fatalf("expected node-b to be terminated, got %v", terminated)
+	}
+
+	// Second SCALE_IN at min_nodes=1 must be REJECTED.
+	resMin, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "ROME-in-2",
+		DecisionId: 11,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(min_nodes) failed: %v", err)
+	}
+	if resMin.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED at min_nodes, got %v", resMin.Outcome)
+	}
+}
+
+// TestInfraControllerHoldDeadlineMismatchAndFailureRecovery checks HOLD completion,
+// deadline expiration, ring mismatch rejection, cooldown, and quota release on provision error.
+func TestInfraControllerHoldDeadlineMismatchAndFailureRecovery(t *testing.T) {
+	area := fmt.Sprintf("IC-FAIL-%d", time.Now().UnixNano())
+	prov := &fakeNodeProvider{
+		onProvision: func(_ infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
+			return infracontroller.NodeRef{}, errors.New("datacenter out of capacity")
+		},
+	}
+
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "amd64",
+		MinNodes:          0,
+		MaxNodes:          1,
+		Cooldown:          120 * time.Millisecond,
+		BootTimeout:       time.Second,
+		DrainPollInterval: 15 * time.Millisecond,
+	}, prov)
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	// HOLD completes immediately.
+	holdRes, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "hold-1",
+		DecisionId: 1,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD,
+	})
+	if err != nil || holdRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED {
+		t.Fatalf("expected HOLD to return COMPLETED, got res=%v err=%v", holdRes, err)
+	}
+
+	// Ring mismatch is rejected.
+	mismatchRes, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "mismatch-1",
+		DecisionId: 2,
+		RingId:     "arm64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	})
+	if err != nil || mismatchRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED on ring mismatch, got res=%v err=%v", mismatchRes, err)
+	}
+
+	// Expired deadline is rejected.
+	expiredRes, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "expired-1",
+		DecisionId: 3,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+		DeadlineS:  1.0, // epoch 1970 -> already expired
+	})
+	if err != nil || expiredRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED on expired deadline, got res=%v err=%v", expiredRes, err)
+	}
+
+	// Provision failure must mark command FAILED and release the reserved quota slot.
+	failRes, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "fail-1",
+		DecisionId: 4,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	})
+	if err != nil || failRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED before async failure, got res=%v err=%v", failRes, err)
+	}
+	waitForInfraCommandOutcome(t, client, "fail-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED, 2*time.Second)
+
+	// Immediate retry during cooldown must be REJECTED.
+	coolRes, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId:  "cool-1",
+		DecisionId: 5,
+		RingId:     "amd64",
+		Action:     infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	})
+	if err != nil || coolRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED during cooldown, got res=%v err=%v", coolRes, err)
+	}
+
+	// After cooldown expires, quota must be restored (remaining_quota == 1, can_scale_out == true).
+	time.Sleep(140 * time.Millisecond)
+	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64"})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obs.RemainingQuota != 1 || !obs.CanScaleOut || obs.ProvisioningNodes != 0 {
+		t.Fatalf("expected quota restored after failed provision and cooldown, got quota=%d canOut=%v prov=%d",
+			obs.RemainingQuota, obs.CanScaleOut, obs.ProvisioningNodes)
+	}
+}

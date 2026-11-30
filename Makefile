@@ -1,11 +1,14 @@
 BIN=bin
 GO=go
-all: serverledge executor serverledge-cli serverledge-profiling lb
+all: serverledge executor serverledge-cli serverledge-profiling lb infracontroller
 
 serverledge:
 	$(GO) build -o $(BIN)/$@ cmd/$@/main.go
 
 lb:
+	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/main.go
+
+infracontroller:
 	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/main.go
 
 serverledge-cli:
@@ -75,7 +78,7 @@ coverage:
 	@$(GO) tool cover -func=coverage.out | tail -n 1
 
 
-.PHONY: serverledge serverledge-cli serverledge-profiling lb executor test unit-test coverage integration-test images
+.PHONY: serverledge serverledge-cli serverledge-profiling lb infracontroller executor test unit-test coverage integration-test images
 
 clean:
 	@test -n "$(BIN)" && [ -d "$(BIN)" ] && rm -rf $(BIN) || { echo "Invalid BIN directory: $(BIN)"; exit 1; } && go clean -testcache

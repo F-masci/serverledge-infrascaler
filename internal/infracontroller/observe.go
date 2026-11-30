@@ -1,0 +1,202 @@
+package infracontroller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/lb"
+	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
+	"github.com/serverledge-faas/serverledge/internal/registration"
+)
+
+// ObserveRing collects a complete RingObservation for this controller's pool by combining:
+// 1. Live node discovery and per-node /status CPU/memory utilization
+// 2. Load Balancer per-ring traffic telemetry
+// 3. Local lifecycle state
+func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.ObserveRingRequest) (*infrascalerv1.RingObservation, error) {
+	resetInterval := false
+	if req != nil {
+		if req.RingId != "" && req.RingId != c.cfg.RingID {
+			return nil, fmt.Errorf("ring mismatch: got %q, controller manages %q", req.RingId, c.cfg.RingID)
+		}
+		resetInterval = req.ResetInterval
+	}
+
+	// Refresh known node endpoints from discovery without holding the controller mutex during I/O.
+	if err := c.SyncInitialNodes(ctx); err != nil {
+		log.Printf("[InfraController][%s] discovery sync warning during ObserveRing: %v", c.cfg.RingID, err)
+	}
+
+	// Snapshot the list of READY node URLs to poll outside the lock.
+	readyTargets := c.snapshotReadyTargets()
+
+	// Poll /status on each READY node to refresh CPU, memory, and in-flight counts.
+	type nodeSample struct {
+		name     string
+		cpuUtil  float64
+		memUtil  float64
+		inFlight int64
+		valid    bool
+	}
+	samples := make([]nodeSample, 0, len(readyTargets))
+	for _, ref := range readyTargets {
+		if ref.APIURL == "" {
+			continue
+		}
+		info, err := registration.FetchNodeStatus(ctx, c.httpClient, ref.APIURL)
+		if err != nil {
+			log.Printf("[InfraController][%s] failed to poll /status on %s: %v", c.cfg.RingID, ref.NodeName, err)
+			continue
+		}
+		cpuUtil := 0.0
+		if info.TotalCPU > 0 {
+			cpuUtil = clamp01(info.UsedCPU / info.TotalCPU)
+		}
+		memUtil := 0.0
+		if info.TotalMemory > 0 {
+			usedMem := info.TotalMemory - info.AvailableMemory
+			memUtil = clamp01(float64(usedMem) / float64(info.TotalMemory))
+		}
+		samples = append(samples, nodeSample{
+			name:     ref.NodeName,
+			cpuUtil:  cpuUtil,
+			memUtil:  memUtil,
+			inFlight: info.InFlightRequests,
+			valid:    true,
+		})
+	}
+
+	// Fetch per-ring traffic telemetry from the Load Balancer (if configured).
+	var lbSnap lb.RingTelemetrySnapshot
+	if c.cfg.LBBaseURL != "" {
+		fetched, err := c.fetchLBTelemetry(ctx, resetInterval)
+		if err != nil {
+			log.Printf("[InfraController][%s] failed to fetch LB telemetry: %v", c.cfg.RingID, err)
+		} else {
+			lbSnap = fetched
+		}
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Advance energy before updating utilization samples so the previous interval uses the prior load.
+	c.advanceEnergyLocked(now)
+
+	// Apply freshly polled per-node metrics and compute mean ring utilization across READY nodes.
+	for _, s := range samples {
+		if !s.valid {
+			continue
+		}
+		if n, ok := c.nodes[s.name]; ok {
+			n.LastCPUUtil = s.cpuUtil
+			n.LastMemUtil = s.memUtil
+			n.LastInFlight = s.inFlight
+		}
+	}
+
+	var cpuSum, memSum float64
+	readyCount, provisioningCount, drainingCount := 0, 0, 0
+	for _, n := range c.nodes {
+		switch n.State {
+		case NodeStateReady:
+			readyCount++
+			cpuSum += n.LastCPUUtil
+			memSum += n.LastMemUtil
+		case NodeStateProvisioning:
+			provisioningCount++
+		case NodeStateDraining:
+			drainingCount++
+		}
+	}
+
+	avgCPU := 0.0
+	avgMem := 0.0
+	if readyCount > 0 {
+		avgCPU = clamp01(cpuSum / float64(readyCount))
+		avgMem = clamp01(memSum / float64(readyCount))
+	}
+
+	remainingQuota := c.remainingQuotaLocked()
+	cooldownReady := c.cooldownReadyLocked(now)
+	energyKWh := c.intervalEnergyKWh
+	allocCost := c.intervalAllocationCost
+
+	if resetInterval {
+		// Close and reset the energy/cost accumulators for the next control interval Delta.
+		c.intervalEnergyKWh = 0
+		c.intervalAllocationCost = 0
+	}
+
+	return &infrascalerv1.RingObservation{
+		RingId:                 c.cfg.RingID,
+		TimestampS:             float64(now.UnixNano()) / 1e9,
+		StateVersion:           c.stateVersion,
+		RecentArrivals:         lbSnap.RecentArrivals,
+		BacklogCount:           lbSnap.BacklogCount,
+		BacklogMaxAgeS:         lbSnap.BacklogMaxAgeS,
+		IntervalDelayReqS:      lbSnap.IntervalDelayReqS,
+		IntervalRejections:     lbSnap.IntervalRejections,
+		CpuUtilization:         avgCPU,
+		MemoryUtilization:      avgMem,
+		ReadyNodes:             int32(readyCount),
+		ProvisioningNodes:      int32(provisioningCount),
+		DrainingNodes:          int32(drainingCount),
+		EstRemainingBootS:      c.estimatedRemainingBootLocked(now),
+		RemainingQuota:         int32(remainingQuota),
+		MinNodes:               int32(c.cfg.MinNodes),
+		MaxNodes:               int32(c.cfg.MaxNodes),
+		BootTimeS:              c.cfg.BootTime.Seconds(),
+		IntervalEnergyKwh:      energyKWh,
+		IntervalAllocationCost: allocCost,
+		CanScaleOut:            remainingQuota > 0 && cooldownReady,
+		CanScaleIn:             readyCount > c.cfg.MinNodes && cooldownReady,
+		PendingOperations:      int32(provisioningCount + drainingCount),
+	}, nil
+}
+
+// snapshotReadyTargets returns a copy of NodeRefs for all nodes currently in READY state.
+func (c *Controller) snapshotReadyTargets() []NodeRef {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	targets := make([]NodeRef, 0, len(c.nodes))
+	for _, n := range c.nodes {
+		if n.State == NodeStateReady {
+			targets = append(targets, n.Ref)
+		}
+	}
+	return targets
+}
+
+// fetchLBTelemetry calls GET <LBBaseURL>/telemetry/rings/<ringID>?reset=<reset> on the Load Balancer.
+func (c *Controller) fetchLBTelemetry(ctx context.Context, reset bool) (lb.RingTelemetrySnapshot, error) {
+	base := strings.TrimRight(c.cfg.LBBaseURL, "/")
+	endpoint := fmt.Sprintf("%s/telemetry/rings/%s?reset=%t", base, url.PathEscape(c.cfg.RingID), reset)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return lb.RingTelemetrySnapshot{}, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return lb.RingTelemetrySnapshot{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return lb.RingTelemetrySnapshot{}, fmt.Errorf("LB telemetry returned status %d", resp.StatusCode)
+	}
+	var snap lb.RingTelemetrySnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return lb.RingTelemetrySnapshot{}, err
+	}
+	return snap, nil
+}
