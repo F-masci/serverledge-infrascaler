@@ -109,6 +109,11 @@ func StartReverseProxy(e *echo.Echo, region string) {
 			freeMemStr := res.Header.Get("Serverledge-Free-Mem")
 			freeCpuStr := res.Header.Get("Serverledge-Free-CPU")
 			timestampStr := res.Header.Get("Serverledge-Timestamp")
+			warmStartStr := res.Header.Get("Serverledge-Warm-Start")
+
+			if warmStartStr != "" {
+				RingTelemetry.RecordInvocationStart(machineTag, warmStartStr != "true")
+			}
 
 			if nodeName != "" && freeMemStr != "" {
 				freeMem, err := strconv.ParseInt(freeMemStr, 10, 64)
@@ -130,6 +135,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 			res.Header.Del("Serverledge-Free-CPU")
 			res.Header.Del("Serverledge-MAB-Request-ID")
 			res.Header.Del("Serverledge-Node-Tag")
+			res.Header.Del("Serverledge-Warm-Start")
 
 			// for experiments: we need to know which node ran the function
 			res.Header.Set("Serverledge-Node-Arch", nodeArch)

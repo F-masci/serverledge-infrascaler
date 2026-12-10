@@ -39,8 +39,8 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 	if snap1.BacklogCount != 2 {
 		t.Fatalf("expected backlog_count=2, got %d", snap1.BacklogCount)
 	}
-	if snap1.BacklogMaxAgeS < 0.06 {
-		t.Fatalf("expected backlog_max_age_s >= 0.06s, got %f", snap1.BacklogMaxAgeS)
+	if !almostEqual(snap1.IntervalColdStartRate, 0.0, 1e-9) {
+		t.Fatalf("expected interval_cold_start_rate=0.0 with no completed invocations, got %f", snap1.IntervalColdStartRate)
 	}
 	if snap1.IntervalDelayReqS <= 0 {
 		t.Fatalf("expected positive interval_delay_req_s in window 1, got %f", snap1.IntervalDelayReqS)
@@ -53,10 +53,12 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 	}
 
 	time.Sleep(40 * time.Millisecond)
+	tracker.RecordInvocationStart("arm64", true)
 	tracker.FinishRequest(reqA, false)
 	endA := time.Now()
 
 	time.Sleep(40 * time.Millisecond)
+	tracker.RecordInvocationStart("arm64", false)
 	tracker.FinishRequest(reqB, true)
 	endB := time.Now()
 	tracker.RecordRejection("arm64")
@@ -69,8 +71,8 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 	if snap2.BacklogCount != 0 {
 		t.Fatalf("expected backlog_count=0 after completions, got %d", snap2.BacklogCount)
 	}
-	if !almostEqual(snap2.BacklogMaxAgeS, 0.0, 1e-9) {
-		t.Fatalf("expected backlog_max_age_s=0.0, got %f", snap2.BacklogMaxAgeS)
+	if !almostEqual(snap2.IntervalColdStartRate, 0.5, 1e-9) {
+		t.Fatalf("expected interval_cold_start_rate=0.5 (1 cold / 2 starts), got %f", snap2.IntervalColdStartRate)
 	}
 	if snap2.IntervalDelayReqS <= 0 {
 		t.Fatalf("expected positive interval_delay_req_s in window 2, got %f", snap2.IntervalDelayReqS)

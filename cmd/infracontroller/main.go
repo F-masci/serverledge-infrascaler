@@ -31,7 +31,6 @@ func main() {
 		etcdAddr      string
 		minNodes      int
 		maxNodes      int
-		bootTime      time.Duration
 		bootTimeout   time.Duration
 		drainTimeout  time.Duration
 		cooldown      time.Duration
@@ -61,7 +60,6 @@ func main() {
 	flag.StringVar(&etcdAddr, "etcd", "127.0.0.1:2379", "etcd endpoint passed to provisioned worker nodes")
 	flag.IntVar(&minNodes, "min-nodes", 1, "minimum number of ready nodes in the pool")
 	flag.IntVar(&maxNodes, "max-nodes", 4, "maximum acquirable node quota in the pool")
-	flag.DurationVar(&bootTime, "boot-time", 15*time.Second, "expected node boot duration for est_remaining_boot_s")
 	flag.DurationVar(&bootTimeout, "boot-timeout", 60*time.Second, "maximum wait for a provisioned node to register in etcd")
 	flag.DurationVar(&drainTimeout, "drain-timeout", 30*time.Second, "maximum wait for in-flight requests to drain during scale-in")
 	flag.DurationVar(&cooldown, "cooldown", 0, "minimum interval between consecutive scaling transitions")
@@ -127,7 +125,6 @@ func main() {
 		Arch:         arch,
 		MinNodes:     minNodes,
 		MaxNodes:     maxNodes,
-		BootTime:     bootTime,
 		BootTimeout:  bootTimeout,
 		DrainTimeout: drainTimeout,
 		Cooldown:     cooldown,

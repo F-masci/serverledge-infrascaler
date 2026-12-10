@@ -153,7 +153,6 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 		Arch:              "arm64",
 		MinNodes:          1,
 		MaxNodes:          2,
-		BootTime:          5 * time.Second,
 		BootTimeout:       2 * time.Second,
 		DrainPollInterval: 15 * time.Millisecond,
 	}, prov)
@@ -207,7 +206,7 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 		t.Fatalf("expected REJECTED when quota exhausted, got %v", res2.Outcome)
 	}
 
-	// ObserveRing while provisioning must show 1 ready, 1 provisioning, 0 quota, positive boot estimate.
+	// ObserveRing while provisioning must show 1 ready, 1 provisioning, 0 quota.
 	obsMid, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "arm64"})
 	if err != nil {
 		t.Fatalf("ObserveRing failed: %v", err)
@@ -215,9 +214,6 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	if obsMid.ReadyNodes != 1 || obsMid.ProvisioningNodes != 1 || obsMid.RemainingQuota != 0 || obsMid.CanScaleOut {
 		t.Fatalf("unexpected mid-boot observation: ready=%d prov=%d quota=%d canOut=%v",
 			obsMid.ReadyNodes, obsMid.ProvisioningNodes, obsMid.RemainingQuota, obsMid.CanScaleOut)
-	}
-	if obsMid.EstRemainingBootS <= 0 {
-		t.Fatalf("expected positive est_remaining_boot_s while provisioning, got %f", obsMid.EstRemainingBootS)
 	}
 
 	// Allow the new node to register in etcd and verify cmd1 reaches COMPLETED.
@@ -311,12 +307,12 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 			lbResetSeen.Store(true)
 		}
 		_ = json.NewEncoder(w).Encode(lb.RingTelemetrySnapshot{
-			RingID:             "amd64",
-			RecentArrivals:     15,
-			BacklogCount:       2,
-			BacklogMaxAgeS:     0.75,
-			IntervalDelayReqS:  4.5,
-			IntervalRejections: 1,
+			RingID:                "amd64",
+			RecentArrivals:        15,
+			BacklogCount:          2,
+			IntervalDelayReqS:     4.5,
+			IntervalRejections:    1,
+			IntervalColdStartRate: 0.25,
 		})
 	}))
 	t.Cleanup(fakeLB.Close)

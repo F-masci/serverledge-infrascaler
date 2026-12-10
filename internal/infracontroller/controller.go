@@ -573,24 +573,6 @@ func (c *Controller) cooldownReadyLocked(now time.Time) bool {
 	return now.Sub(c.lastTransitionAt) >= c.cfg.Cooldown
 }
 
-// estimatedRemainingBootLocked computes max(0, startedAt + bootTime - now) across
-// all currently provisioning nodes, matching the simulator's actuator semantics.
-func (c *Controller) estimatedRemainingBootLocked(now time.Time) float64 {
-	var maxRemaining float64
-	for _, n := range c.nodes {
-		if n.State != NodeStateProvisioning {
-			continue
-		}
-		estReadyAt := n.ProvisionStartedAt.Add(c.cfg.BootTime)
-		if estReadyAt.After(now) {
-			if rem := estReadyAt.Sub(now).Seconds(); rem > maxRemaining {
-				maxRemaining = rem
-			}
-		}
-	}
-	return maxRemaining
-}
-
 // nextNodeNameLocked generates a deterministic, unique worker name within the ring.
 func (c *Controller) nextNodeNameLocked() string {
 	for {

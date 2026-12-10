@@ -7,7 +7,6 @@ import (
 )
 
 const (
-	defaultBootTime          = 15 * time.Second
 	defaultBootTimeout       = 60 * time.Second
 	defaultDrainTimeout      = 30 * time.Second
 	defaultDrainPollInterval = 250 * time.Millisecond
@@ -44,8 +43,6 @@ type Config struct {
 	MinNodes int
 	MaxNodes int
 
-	// BootTime is the expected node activation time used for est_remaining_boot_s.
-	BootTime time.Duration
 	// BootTimeout is the maximum wait for a newly provisioned node to register in etcd.
 	BootTimeout time.Duration
 	// DrainTimeout is the maximum wait for in-flight requests to finish during scale-in.
@@ -95,9 +92,6 @@ func (c *Config) Validate() error {
 func (c *Config) applyDefaults() {
 	if c.Arch == "" {
 		c.Arch = runtime.GOARCH
-	}
-	if c.BootTime <= 0 {
-		c.BootTime = defaultBootTime
 	}
 	if c.BootTimeout <= 0 {
 		c.BootTimeout = defaultBootTimeout

@@ -19,13 +19,13 @@ const (
 // RingTelemetrySnapshot captures the traffic metrics of a single ring over the
 // current observation window (matching the traffic fields of RingObservation).
 type RingTelemetrySnapshot struct {
-	RingID             string  `json:"ring_id"`
-	RecentArrivals     int64   `json:"recent_arrivals"`
-	BacklogCount       int64   `json:"backlog_count"`
-	BacklogMaxAgeS     float64 `json:"backlog_max_age_s"`
-	IntervalDelayReqS  float64 `json:"interval_delay_req_s"`
-	IntervalRejections int64   `json:"interval_rejections"`
-	WindowDurationS    float64 `json:"window_duration_s"`
+	RingID                string  `json:"ring_id"`
+	RecentArrivals        int64   `json:"recent_arrivals"`
+	BacklogCount          int64   `json:"backlog_count"`
+	IntervalDelayReqS     float64 `json:"interval_delay_req_s"`
+	IntervalRejections    int64   `json:"interval_rejections"`
+	IntervalColdStartRate float64 `json:"interval_cold_start_rate"`
+	WindowDurationS       float64 `json:"window_duration_s"`
 }
 
 // ZoneTelemetrySnapshot aggregates snapshots for all known rings at a single timestamp.
@@ -46,12 +46,14 @@ type inFlightRequest struct {
 }
 
 type ringTelemetryState struct {
-	windowStart        time.Time
-	lastIntegralAt     time.Time
-	recentArrivals     int64
-	intervalRejections int64
-	intervalDelayReqS  float64
-	inFlight           map[uint64]inFlightRequest
+	windowStart         time.Time
+	lastIntegralAt      time.Time
+	recentArrivals      int64
+	intervalRejections  int64
+	intervalDelayReqS   float64
+	intervalInvocations int64
+	intervalColdStarts  int64
+	inFlight            map[uint64]inFlightRequest
 }
 
 func newRingTelemetryState(now time.Time) *ringTelemetryState {
@@ -92,28 +94,24 @@ func (s *ringTelemetryState) advanceIntegral(now time.Time, sloMode bool) {
 func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool, sloMode bool) RingTelemetrySnapshot {
 	s.advanceIntegral(now, sloMode)
 
-	var maxAgeS float64
-	for _, req := range s.inFlight {
-		if now.After(req.startedAt) {
-			if age := now.Sub(req.startedAt).Seconds(); age > maxAgeS {
-				maxAgeS = age
-			}
-		}
-	}
-
 	windowDurationS := 0.0
 	if !s.windowStart.IsZero() && now.After(s.windowStart) {
 		windowDurationS = now.Sub(s.windowStart).Seconds()
 	}
 
+	coldStartRate := 0.0
+	if s.intervalInvocations > 0 {
+		coldStartRate = float64(s.intervalColdStarts) / float64(s.intervalInvocations)
+	}
+
 	snap := RingTelemetrySnapshot{
-		RingID:             ringID,
-		RecentArrivals:     s.recentArrivals,
-		BacklogCount:       int64(len(s.inFlight)),
-		BacklogMaxAgeS:     maxAgeS,
-		IntervalDelayReqS:  s.intervalDelayReqS,
-		IntervalRejections: s.intervalRejections,
-		WindowDurationS:    windowDurationS,
+		RingID:                ringID,
+		RecentArrivals:        s.recentArrivals,
+		BacklogCount:          int64(len(s.inFlight)),
+		IntervalDelayReqS:     s.intervalDelayReqS,
+		IntervalRejections:    s.intervalRejections,
+		IntervalColdStartRate: coldStartRate,
+		WindowDurationS:       windowDurationS,
 	}
 
 	if reset {
@@ -122,6 +120,8 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool, 
 		s.recentArrivals = 0
 		s.intervalRejections = 0
 		s.intervalDelayReqS = 0
+		s.intervalInvocations = 0
+		s.intervalColdStarts = 0
 		s.windowStart = now
 		s.lastIntegralAt = now
 	}
@@ -226,6 +226,23 @@ func (t *RingTelemetryTracker) FinishRequest(handle RingRequestHandle, rejected 
 	delete(state.inFlight, handle.SeqID)
 	if rejected && (!t.sloMode || (exists && req.sloTarget > 0)) {
 		state.intervalRejections++
+	}
+}
+
+// RecordInvocationStart records whether a completed invocation on ringID
+// experienced a container cold start, contributing to interval_cold_start_rate.
+func (t *RingTelemetryTracker) RecordInvocationStart(ringID string, coldStart bool) {
+	if ringID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := time.Now()
+	state := t.getOrCreateLocked(ringID, now)
+	state.intervalInvocations++
+	if coldStart {
+		state.intervalColdStarts++
 	}
 }
 
