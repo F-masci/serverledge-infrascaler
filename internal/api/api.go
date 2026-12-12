@@ -153,7 +153,15 @@ func InvokeFunction(c echo.Context) error {
 		log.Printf("Invocation failed: %v\n", err)
 		return c.String(http.StatusInternalServerError, "Node has not enough resources")
 	} else {
+		latencyCostS := executionReport.ResponseTime - executionReport.Duration
+		if r.Fun.SLOTargetS > 0 {
+			latencyCostS = executionReport.ResponseTime - r.Fun.SLOTargetS
+		}
+		if latencyCostS < 0 {
+			latencyCostS = 0
+		}
 		c.Response().Header().Set("Serverledge-Warm-Start", fmt.Sprintf("%t", executionReport.IsWarmStart))
+		c.Response().Header().Set("Serverledge-Latency-Cost-S", fmt.Sprintf("%f", latencyCostS))
 		return c.JSON(http.StatusOK, function.Response{Success: true, ExecutionReport: *executionReport})
 	}
 }

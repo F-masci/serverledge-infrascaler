@@ -141,7 +141,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		StateVersion:           c.stateVersion,
 		RecentArrivals:         lbSnap.RecentArrivals,
 		BacklogCount:           lbSnap.BacklogCount,
-		IntervalDelayReqS:      lbSnap.IntervalDelayReqS,
+		IntervalResponseTimeS:  lbSnap.IntervalResponseTimeS,
 		IntervalRejections:     lbSnap.IntervalRejections,
 		IntervalColdStartRate:  clamp01(lbSnap.IntervalColdStartRate),
 		CpuUtilization:         avgCPU,

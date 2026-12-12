@@ -16,17 +16,13 @@ func almostEqual(a, b, eps float64) bool {
 	return math.Abs(a-b) <= eps
 }
 
-func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
+func TestRingTelemetryCompletionAndReset(t *testing.T) {
 	tracker := lb.NewRingTelemetryTracker()
 	tracker.EnsureRing("arm64")
 
-	startA := time.Now()
 	reqA := tracker.StartRequest("arm64")
-	time.Sleep(40 * time.Millisecond)
-
-	startB := time.Now()
+	time.Sleep(10 * time.Millisecond)
 	reqB := tracker.StartRequest("arm64")
-	time.Sleep(40 * time.Millisecond)
 
 	snap1 := tracker.SnapshotRing("arm64", true)
 
@@ -42,8 +38,8 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 	if !almostEqual(snap1.IntervalColdStartRate, 0.0, 1e-9) {
 		t.Fatalf("expected interval_cold_start_rate=0.0 with no completed invocations, got %f", snap1.IntervalColdStartRate)
 	}
-	if snap1.IntervalDelayReqS <= 0 {
-		t.Fatalf("expected positive interval_delay_req_s in window 1, got %f", snap1.IntervalDelayReqS)
+	if !almostEqual(snap1.IntervalResponseTimeS, 0.0, 1e-9) {
+		t.Fatalf("expected interval_response_time_s=0.0 before completion, got %f", snap1.IntervalResponseTimeS)
 	}
 	if snap1.IntervalRejections != 0 {
 		t.Fatalf("expected 0 rejections in window 1, got %d", snap1.IntervalRejections)
@@ -52,15 +48,11 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 		t.Fatalf("expected positive window_duration_s, got %f", snap1.WindowDurationS)
 	}
 
-	time.Sleep(40 * time.Millisecond)
-	tracker.RecordInvocationStart("arm64", true)
+	tracker.RecordCompletion("arm64", true, 0.35)
 	tracker.FinishRequest(reqA, false)
-	endA := time.Now()
 
-	time.Sleep(40 * time.Millisecond)
-	tracker.RecordInvocationStart("arm64", false)
+	tracker.RecordCompletion("arm64", false, 0.15)
 	tracker.FinishRequest(reqB, true)
-	endB := time.Now()
 	tracker.RecordRejection("arm64")
 
 	snap2 := tracker.SnapshotRing("arm64", true)
@@ -74,18 +66,11 @@ func TestRingTelemetryPiecewiseIntegralAndReset(t *testing.T) {
 	if !almostEqual(snap2.IntervalColdStartRate, 0.5, 1e-9) {
 		t.Fatalf("expected interval_cold_start_rate=0.5 (1 cold / 2 starts), got %f", snap2.IntervalColdStartRate)
 	}
-	if snap2.IntervalDelayReqS <= 0 {
-		t.Fatalf("expected positive interval_delay_req_s in window 2, got %f", snap2.IntervalDelayReqS)
+	if !almostEqual(snap2.IntervalResponseTimeS, 0.50, 1e-9) {
+		t.Fatalf("expected interval_response_time_s=0.50 in window 2, got %f", snap2.IntervalResponseTimeS)
 	}
 	if snap2.IntervalRejections != 2 {
 		t.Fatalf("expected 2 rejections in window 2, got %d", snap2.IntervalRejections)
-	}
-
-	// Total integrated delay across both windows must match the sum of individual residence times.
-	expectedTotal := endA.Sub(startA).Seconds() + endB.Sub(startB).Seconds()
-	totalDelay := snap1.IntervalDelayReqS + snap2.IntervalDelayReqS
-	if !almostEqual(totalDelay, expectedTotal, 0.01) {
-		t.Fatalf("expected total integrated delay ~%.4f req*s, got %.4f req*s", expectedTotal, totalDelay)
 	}
 }
 

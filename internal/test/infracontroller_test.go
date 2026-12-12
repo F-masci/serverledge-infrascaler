@@ -310,7 +310,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 			RingID:                "amd64",
 			RecentArrivals:        15,
 			BacklogCount:          2,
-			IntervalDelayReqS:     4.5,
+			IntervalResponseTimeS: 4.5,
 			IntervalRejections:    1,
 			IntervalColdStartRate: 0.25,
 		})

@@ -44,7 +44,8 @@ message RingObservation {
   // Traffic and backlog metrics over the interval.
   int64 recent_arrivals = 4;
   int64 backlog_count = 5;
-  double interval_delay_req_s = 6;
+  // Sum of observed completion latency costs (SLO excess or overhead) over the interval, in seconds.
+  double interval_response_time_s = 6;
   int64 interval_rejections = 7;
   // Fraction of invocations in the interval that required a container cold start, in [0.0, 1.0].
   double interval_cold_start_rate = 8;

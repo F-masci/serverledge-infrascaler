@@ -7,12 +7,11 @@
 package infrascalerv1
 
 import (
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
-
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -201,10 +200,11 @@ type RingObservation struct {
 	TimestampS   float64                `protobuf:"fixed64,2,opt,name=timestamp_s,json=timestampS,proto3" json:"timestamp_s,omitempty"`
 	StateVersion int64                  `protobuf:"varint,3,opt,name=state_version,json=stateVersion,proto3" json:"state_version,omitempty"`
 	// Traffic and backlog metrics over the interval.
-	RecentArrivals     int64   `protobuf:"varint,4,opt,name=recent_arrivals,json=recentArrivals,proto3" json:"recent_arrivals,omitempty"`
-	BacklogCount       int64   `protobuf:"varint,5,opt,name=backlog_count,json=backlogCount,proto3" json:"backlog_count,omitempty"`
-	IntervalDelayReqS  float64 `protobuf:"fixed64,6,opt,name=interval_delay_req_s,json=intervalDelayReqS,proto3" json:"interval_delay_req_s,omitempty"`
-	IntervalRejections int64   `protobuf:"varint,7,opt,name=interval_rejections,json=intervalRejections,proto3" json:"interval_rejections,omitempty"`
+	RecentArrivals int64 `protobuf:"varint,4,opt,name=recent_arrivals,json=recentArrivals,proto3" json:"recent_arrivals,omitempty"`
+	BacklogCount   int64 `protobuf:"varint,5,opt,name=backlog_count,json=backlogCount,proto3" json:"backlog_count,omitempty"`
+	// Sum of observed completion latency costs (SLO excess or overhead) over the interval, in seconds.
+	IntervalResponseTimeS float64 `protobuf:"fixed64,6,opt,name=interval_response_time_s,json=intervalResponseTimeS,proto3" json:"interval_response_time_s,omitempty"`
+	IntervalRejections    int64   `protobuf:"varint,7,opt,name=interval_rejections,json=intervalRejections,proto3" json:"interval_rejections,omitempty"`
 	// Fraction of invocations in the interval that required a container cold start, in [0.0, 1.0].
 	IntervalColdStartRate float64 `protobuf:"fixed64,8,opt,name=interval_cold_start_rate,json=intervalColdStartRate,proto3" json:"interval_cold_start_rate,omitempty"`
 	// Resource utilization across ready nodes in [0.0, 1.0].
@@ -294,9 +294,9 @@ func (x *RingObservation) GetBacklogCount() int64 {
 	return 0
 }
 
-func (x *RingObservation) GetIntervalDelayReqS() float64 {
+func (x *RingObservation) GetIntervalResponseTimeS() float64 {
 	if x != nil {
-		return x.IntervalDelayReqS
+		return x.IntervalResponseTimeS
 	}
 	return 0
 }
@@ -629,15 +629,15 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x1cinfrascaler/v1/scaling.proto\x12\x0einfrascaler.v1\"T\n" +
 	"\x12ObserveRingRequest\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12%\n" +
-	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xea\x06\n" +
+	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xf2\x06\n" +
 	"\x0fRingObservation\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12\x1f\n" +
 	"\vtimestamp_s\x18\x02 \x01(\x01R\n" +
 	"timestampS\x12#\n" +
 	"\rstate_version\x18\x03 \x01(\x03R\fstateVersion\x12'\n" +
 	"\x0frecent_arrivals\x18\x04 \x01(\x03R\x0erecentArrivals\x12#\n" +
-	"\rbacklog_count\x18\x05 \x01(\x03R\fbacklogCount\x12/\n" +
-	"\x14interval_delay_req_s\x18\x06 \x01(\x01R\x11intervalDelayReqS\x12/\n" +
+	"\rbacklog_count\x18\x05 \x01(\x03R\fbacklogCount\x127\n" +
+	"\x18interval_response_time_s\x18\x06 \x01(\x01R\x15intervalResponseTimeS\x12/\n" +
 	"\x13interval_rejections\x18\a \x01(\x03R\x12intervalRejections\x127\n" +
 	"\x18interval_cold_start_rate\x18\b \x01(\x01R\x15intervalColdStartRate\x12'\n" +
 	"\x0fcpu_utilization\x18\t \x01(\x01R\x0ecpuUtilization\x12-\n" +

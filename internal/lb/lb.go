@@ -110,9 +110,11 @@ func StartReverseProxy(e *echo.Echo, region string) {
 			freeCpuStr := res.Header.Get("Serverledge-Free-CPU")
 			timestampStr := res.Header.Get("Serverledge-Timestamp")
 			warmStartStr := res.Header.Get("Serverledge-Warm-Start")
+			latencyCostStr := res.Header.Get("Serverledge-Latency-Cost-S")
 
 			if warmStartStr != "" {
-				RingTelemetry.RecordInvocationStart(machineTag, warmStartStr != "true")
+				latencyCostS, _ := strconv.ParseFloat(latencyCostStr, 64)
+				RingTelemetry.RecordCompletion(machineTag, warmStartStr != "true", latencyCostS)
 			}
 
 			if nodeName != "" && freeMemStr != "" {
@@ -136,6 +138,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 			res.Header.Del("Serverledge-MAB-Request-ID")
 			res.Header.Del("Serverledge-Node-Tag")
 			res.Header.Del("Serverledge-Warm-Start")
+			res.Header.Del("Serverledge-Latency-Cost-S")
 
 			// for experiments: we need to know which node ran the function
 			res.Header.Set("Serverledge-Node-Arch", nodeArch)
@@ -145,9 +148,6 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	}
 
 	// Mount LB administrative telemetry routes before starting the proxy middleware.
-	if config.GetBool(config.LB_TELEMETRY_SLO_MODE, false) {
-		RingTelemetry.SetSLOMode(true)
-	}
 	RegisterTelemetryRoutes(e)
 
 	// This is where the custom proxy is configured, so that when no supported architectures are found,
