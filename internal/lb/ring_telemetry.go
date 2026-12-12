@@ -131,7 +131,7 @@ func (t *RingTelemetryTracker) EnsureRing(ringID string) {
 
 // StartRequest records the arrival of a request on ringID and returns a handle
 // that must be passed to FinishRequest when the request completes.
-func (t *RingTelemetryTracker) StartRequest(ringID string, _ ...time.Duration) RingRequestHandle {
+func (t *RingTelemetryTracker) StartRequest(ringID string) RingRequestHandle {
 	if ringID == "" {
 		return RingRequestHandle{}
 	}
@@ -191,7 +191,7 @@ func (t *RingTelemetryTracker) RecordCompletion(ringID string, coldStart bool, l
 }
 
 // RecordRejection records a request rejected at LB admission (before reaching a backend node).
-func (t *RingTelemetryTracker) RecordRejection(ringID string, _ ...time.Duration) {
+func (t *RingTelemetryTracker) RecordRejection(ringID string) {
 	if ringID == "" {
 		return
 	}

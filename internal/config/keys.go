@@ -68,7 +68,6 @@ const REPLICAS = "lb.replicas"
 
 // LoadBalancer refresh interval (in seconds)
 const LB_REFRESH_INTERVAL = "lb.refresh_interval"
-const LB_TELEMETRY_SLO_MODE = "lb.telemetry.slo_mode"
 
 // LoadBalancer working mode (i.e.: "MAB" or "RoundRobin")
 const LB_MODE = "lb.mode"
