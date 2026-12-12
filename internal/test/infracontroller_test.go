@@ -338,13 +338,13 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 		DrainTimeout:      2 * time.Second,
 		DrainPollInterval: 15 * time.Millisecond,
 		LBBaseURL:         fakeLB.URL,
-		Power: infracontroller.PowerProfile{
-			IdleWatts:                 20,
-			BusyWatts:                 80,
-			BootWatts:                 50,
-			DrainWatts:                25,
-			AllocationCostPerNodeHour: 0.1,
-		},
+		PowerMeter: infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+			IdleWatts:  20,
+			BusyWatts:  80,
+			BootWatts:  50,
+			DrainWatts: 25,
+		}),
+		CostMeter: infracontroller.NewHourlyCostMeter(0.1),
 	}, prov)
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
@@ -518,5 +518,87 @@ func TestInfraControllerHoldDeadlineMismatchAndFailureRecovery(t *testing.T) {
 	if obs.RemainingQuota != 1 || !obs.CanScaleOut || obs.ProvisioningNodes != 0 {
 		t.Fatalf("expected quota restored after failed provision and cooldown, got quota=%d canOut=%v prov=%d",
 			obs.RemainingQuota, obs.CanScaleOut, obs.ProvisioningNodes)
+	}
+}
+
+type fixedIntervalPowerMeter struct {
+	energyKWh float64
+	reads     atomic.Int32
+}
+
+func (m *fixedIntervalPowerMeter) Advance(_ time.Time, _ []infracontroller.NodePowerSample) {}
+
+func (m *fixedIntervalPowerMeter) IntervalEnergyKWh(_ context.Context, _ time.Time, _ []infracontroller.NodePowerSample, _ bool) (float64, error) {
+	m.reads.Add(1)
+	return m.energyKWh, nil
+}
+
+type fixedIntervalCostMeter struct {
+	cost  float64
+	reads atomic.Int32
+}
+
+func (m *fixedIntervalCostMeter) Advance(_ time.Time, _ []infracontroller.NodeCostSample) {}
+
+func (m *fixedIntervalCostMeter) IntervalCost(_ context.Context, _ time.Time, _ []infracontroller.NodeCostSample, _ bool) (float64, error) {
+	m.reads.Add(1)
+	return m.cost, nil
+}
+
+func TestPowerMeterLinearAndCustom(t *testing.T) {
+	meter := infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+		IdleWatts:  20.0,
+		BusyWatts:  60.0,
+		BootWatts:  45.0,
+		DrainWatts: 25.0,
+	})
+	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateReady, CPUUtil: 0.5}); !almostEqual(got, 40.0, 1e-9) {
+		t.Fatalf("expected 40W at 50%% CPU, got %f", got)
+	}
+	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateProvisioning}); !almostEqual(got, 45.0, 1e-9) {
+		t.Fatalf("expected 45W while provisioning, got %f", got)
+	}
+	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateDraining}); !almostEqual(got, 25.0, 1e-9) {
+		t.Fatalf("expected 25W while draining, got %f", got)
+	}
+
+	hourly := infracontroller.NewHourlyCostMeter(3.6)
+	if got := hourly.NodeCostPerHour(infracontroller.NodeCostSample{State: infracontroller.NodeStateReady}); !almostEqual(got, 3.6, 1e-9) {
+		t.Fatalf("expected 3.6/h from HourlyCostMeter, got %f", got)
+	}
+
+	// Verify custom PowerMeter and CostMeter injection into Controller.
+	area := fmt.Sprintf("IC-PM-%d", time.Now().UnixNano())
+	publishTestPeer(t, area, "node-pm-1", "amd64", "amd64", "127.0.0.1:19999", 0)
+	customPower := &fixedIntervalPowerMeter{energyKWh: 0.0123}
+	customCost := &fixedIntervalCostMeter{cost: 0.456}
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:       area,
+		RingID:     "amd64",
+		Arch:       "amd64",
+		MinNodes:   1,
+		MaxNodes:   2,
+		PowerMeter: customPower,
+		CostMeter:  customCost,
+	}, &fakeNodeProvider{})
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	defer ctrl.Close()
+
+	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+	obs, err := ctrl.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: true})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if customPower.reads.Load() != 1 || !almostEqual(obs.IntervalEnergyKwh, 0.0123, 1e-9) {
+		t.Fatalf("expected custom PowerMeter to return 0.0123 kWh directly, reads=%d energy=%f",
+			customPower.reads.Load(), obs.IntervalEnergyKwh)
+	}
+	if customCost.reads.Load() != 1 || !almostEqual(obs.IntervalAllocationCost, 0.456, 1e-9) {
+		t.Fatalf("expected custom CostMeter to return 0.456 directly, reads=%d cost=%f",
+			customCost.reads.Load(), obs.IntervalAllocationCost)
 	}
 }

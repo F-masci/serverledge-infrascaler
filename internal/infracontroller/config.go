@@ -15,21 +15,6 @@ const (
 	defaultNodeCPUs          = 2.0
 )
 
-// PowerProfile defines the per-node power model (in Watts) and optional hourly
-// allocation tariff used to integrate infrastructure cost over each interval Delta.
-type PowerProfile struct {
-	// IdleWatts is the steady-state power draw of a ready node at 0% CPU utilization.
-	IdleWatts float64
-	// BusyWatts is the power draw of a ready node at 100% CPU utilization.
-	BusyWatts float64
-	// BootWatts is the power draw while a node is provisioning/booting.
-	BootWatts float64
-	// DrainWatts is the power draw while a node is draining in-flight requests.
-	DrainWatts float64
-	// AllocationCostPerNodeHour is an optional non-energy holding cost per allocated node-hour.
-	AllocationCostPerNodeHour float64
-}
-
 // Config holds the runtime parameters for a single per-ring Infra Controller instance.
 type Config struct {
 	// Area is the Serverledge registry area (e.g. "ROME").
@@ -61,8 +46,10 @@ type Config struct {
 	NodeMemoryMB int64
 	NodeCPUs     float64
 
-	// Power configures the power/cost accounting model for this ring.
-	Power PowerProfile
+	// PowerMeter is the pluggable electrical energy meter for this ring (defaults to zero-watt LinearPowerMeter).
+	PowerMeter PowerMeter
+	// CostMeter is the pluggable monetary cost meter for this ring (defaults to zero-cost HourlyCostMeter).
+	CostMeter CostMeter
 }
 
 // Validate checks that required configuration fields are present and consistent,
@@ -107,14 +94,5 @@ func (c *Config) applyDefaults() {
 	}
 	if c.NodeCPUs <= 0 {
 		c.NodeCPUs = defaultNodeCPUs
-	}
-	if c.Power.BusyWatts < c.Power.IdleWatts {
-		c.Power.BusyWatts = c.Power.IdleWatts
-	}
-	if c.Power.BootWatts <= 0 {
-		c.Power.BootWatts = c.Power.IdleWatts
-	}
-	if c.Power.DrainWatts <= 0 {
-		c.Power.DrainWatts = c.Power.IdleWatts
 	}
 }

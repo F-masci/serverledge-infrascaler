@@ -119,6 +119,14 @@ func main() {
 	}
 	defer func() { _ = provider.Close() }()
 
+	powerMeter := infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+		IdleWatts:  idleWatts,
+		BusyWatts:  busyWatts,
+		BootWatts:  bootWatts,
+		DrainWatts: drainWatts,
+	})
+	costMeter := infracontroller.NewHourlyCostMeter(allocCostHr)
+
 	cfg := infracontroller.Config{
 		Area:         area,
 		RingID:       ringID,
@@ -132,13 +140,8 @@ func main() {
 		EtcdAddress:  etcdAddr,
 		NodeMemoryMB: nodeMemMB,
 		NodeCPUs:     nodeCPUs,
-		Power: infracontroller.PowerProfile{
-			IdleWatts:                 idleWatts,
-			BusyWatts:                 busyWatts,
-			BootWatts:                 bootWatts,
-			DrainWatts:                drainWatts,
-			AllocationCostPerNodeHour: allocCostHr,
-		},
+		PowerMeter:   powerMeter,
+		CostMeter:    costMeter,
 	}
 
 	controller, err := infracontroller.NewController(cfg, provider)

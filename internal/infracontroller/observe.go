@@ -85,10 +85,11 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 
 	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
-	// Advance energy before updating utilization samples so the previous interval uses the prior load.
-	c.advanceEnergyLocked(now)
+	// Snapshot prior node samples before updating utilization so model-based meters
+	// integrate the ending interval using the prior load and lifecycle states.
+	powerSamples := c.snapshotPowerSamplesLocked()
+	costSamples := c.snapshotCostSamplesLocked()
 
 	// Apply freshly polled per-node metrics and compute mean ring utilization across READY nodes.
 	for _, s := range samples {
@@ -126,19 +127,26 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 
 	remainingQuota := c.remainingQuotaLocked()
 	cooldownReady := c.cooldownReadyLocked(now)
-	energyKWh := c.intervalEnergyKWh
-	allocCost := c.intervalAllocationCost
+	stateVersion := c.stateVersion
+	c.mu.Unlock()
 
-	if resetInterval {
-		// Close and reset the energy/cost accumulators for the next control interval Delta.
-		c.intervalEnergyKWh = 0
-		c.intervalAllocationCost = 0
+	// Delegate electrical energy and monetary cost reading/integration outside the lock
+	// so hardware/network meters (RAPL, Kepler, billing APIs) never block controller transitions.
+	energyKWh, err := c.powerMeter.IntervalEnergyKWh(ctx, now, powerSamples, resetInterval)
+	if err != nil {
+		log.Printf("[InfraController][%s] failed to read interval energy from PowerMeter: %v", c.cfg.RingID, err)
+		energyKWh = 0
+	}
+	allocCost, err := c.costMeter.IntervalCost(ctx, now, costSamples, resetInterval)
+	if err != nil {
+		log.Printf("[InfraController][%s] failed to read interval cost from CostMeter: %v", c.cfg.RingID, err)
+		allocCost = 0
 	}
 
 	return &infrascalerv1.RingObservation{
 		RingId:                 c.cfg.RingID,
 		TimestampS:             float64(now.UnixNano()) / 1e9,
-		StateVersion:           c.stateVersion,
+		StateVersion:           stateVersion,
 		RecentArrivals:         lbSnap.RecentArrivals,
 		BacklogCount:           lbSnap.BacklogCount,
 		IntervalResponseTimeS:  lbSnap.IntervalResponseTimeS,

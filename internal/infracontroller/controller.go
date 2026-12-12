@@ -35,17 +35,16 @@ type Controller struct {
 	mu         sync.Mutex
 	cfg        Config
 	provider   NodeProvider
+	powerMeter PowerMeter
+	costMeter  CostMeter
 	httpClient *http.Client
 
 	nodes        map[string]*managedNode
 	commands     map[string]*infrascalerv1.ScalingResult
 	stateVersion int64
 
-	lastTransitionAt       time.Time
-	lastEnergyAt           time.Time
-	intervalEnergyKWh      float64
-	intervalAllocationCost float64
-	nextNodeSeq            uint64
+	lastTransitionAt time.Time
+	nextNodeSeq      uint64
 
 	// bgCtx is canceled when Close() is called so in-flight background operations stop cleanly.
 	bgCtx    context.Context
@@ -62,17 +61,26 @@ func NewController(cfg Config, provider NodeProvider) (*Controller, error) {
 		return nil, fmt.Errorf("node provider is required")
 	}
 
+	powerMeter := cfg.PowerMeter
+	if powerMeter == nil {
+		powerMeter = NewLinearPowerMeter(PowerProfile{})
+	}
+	costMeter := cfg.CostMeter
+	if costMeter == nil {
+		costMeter = NewHourlyCostMeter(0)
+	}
+
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	now := time.Now()
 	return &Controller{
-		cfg:          cfg,
-		provider:     provider,
-		httpClient:   &http.Client{Timeout: defaultHTTPTimeout},
-		nodes:        make(map[string]*managedNode),
-		commands:     make(map[string]*infrascalerv1.ScalingResult),
-		lastEnergyAt: now,
-		bgCtx:        bgCtx,
-		bgCancel:     bgCancel,
+		cfg:        cfg,
+		provider:   provider,
+		powerMeter: powerMeter,
+		costMeter:  costMeter,
+		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
+		nodes:      make(map[string]*managedNode),
+		commands:   make(map[string]*infrascalerv1.ScalingResult),
+		bgCtx:      bgCtx,
+		bgCancel:   bgCancel,
 	}, nil
 }
 
@@ -94,7 +102,7 @@ func (c *Controller) SyncInitialNodes(_ context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.advanceEnergyLocked(now)
+	c.advanceMetersLocked(now)
 	changed := false
 	for _, n := range discovered {
 		apiURL := n.APIUrl()
@@ -174,7 +182,7 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		return c.storeRejectedLocked(cmdCopy, "command deadline expired"), nil
 	}
 
-	c.advanceEnergyLocked(now)
+	c.advanceMetersLocked(now)
 
 	switch cmdCopy.Action {
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD:
@@ -317,7 +325,7 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 
 	now := time.Now()
 	c.mu.Lock()
-	c.advanceEnergyLocked(now)
+	c.advanceMetersLocked(now)
 	if n, ok := c.nodes[nodeName]; ok {
 		n.State = NodeStateReady
 		n.ReadyAt = now
@@ -360,7 +368,7 @@ func (c *Controller) runScaleIn(cmd *infrascalerv1.ScalingCommand, ref NodeRef) 
 	// Remove node from managed state to release its quota slot.
 	now := time.Now()
 	c.mu.Lock()
-	c.advanceEnergyLocked(now)
+	c.advanceMetersLocked(now)
 	delete(c.nodes, ref.NodeName)
 	c.stateVersion++
 	c.mu.Unlock()
@@ -464,7 +472,7 @@ func (c *Controller) checkNodeDrained(ctx context.Context, apiURL string) (bool,
 func (c *Controller) removeNodeAndMarkFailed(commandID, nodeName, reason string) {
 	now := time.Now()
 	c.mu.Lock()
-	c.advanceEnergyLocked(now)
+	c.advanceMetersLocked(now)
 	delete(c.nodes, nodeName)
 	c.stateVersion++
 	c.mu.Unlock()
@@ -584,37 +592,39 @@ func (c *Controller) nextNodeNameLocked() string {
 	}
 }
 
-// advanceEnergyLocked integrates infrastructure energy and allocation cost
-// from lastEnergyAt up to now using the current node states and utilizations.
-func (c *Controller) advanceEnergyLocked(now time.Time) {
-	if c.lastEnergyAt.IsZero() || !now.After(c.lastEnergyAt) {
-		c.lastEnergyAt = now
-		return
-	}
-
-	dtSeconds := now.Sub(c.lastEnergyAt).Seconds()
-	var totalWatts float64
-	allocated := 0
-
+// snapshotPowerSamplesLocked builds a slice of NodePowerSample for all currently managed nodes.
+func (c *Controller) snapshotPowerSamplesLocked() []NodePowerSample {
+	samples := make([]NodePowerSample, 0, len(c.nodes))
 	for _, n := range c.nodes {
-		allocated++
-		switch n.State {
-		case NodeStateReady:
-			util := clamp01(n.LastCPUUtil)
-			totalWatts += c.cfg.Power.IdleWatts + (c.cfg.Power.BusyWatts-c.cfg.Power.IdleWatts)*util
-		case NodeStateProvisioning:
-			totalWatts += c.cfg.Power.BootWatts
-		case NodeStateDraining:
-			totalWatts += c.cfg.Power.DrainWatts
-		}
+		samples = append(samples, NodePowerSample{
+			NodeName:   n.Ref.NodeName,
+			ProviderID: n.Ref.ProviderID,
+			APIURL:     n.Ref.APIURL,
+			State:      n.State,
+			CPUUtil:    n.LastCPUUtil,
+			MemUtil:    n.LastMemUtil,
+		})
 	}
+	return samples
+}
 
-	// Convert Watt-seconds to kWh (1 kWh = 3,600,000 Watt-seconds).
-	c.intervalEnergyKWh += (totalWatts * dtSeconds) / 3_600_000.0
-	if c.cfg.Power.AllocationCostPerNodeHour > 0 && allocated > 0 {
-		c.intervalAllocationCost += float64(allocated) * c.cfg.Power.AllocationCostPerNodeHour * (dtSeconds / 3600.0)
+// snapshotCostSamplesLocked builds a slice of NodeCostSample for all currently managed nodes.
+func (c *Controller) snapshotCostSamplesLocked() []NodeCostSample {
+	samples := make([]NodeCostSample, 0, len(c.nodes))
+	for _, n := range c.nodes {
+		samples = append(samples, NodeCostSample{
+			NodeName:   n.Ref.NodeName,
+			ProviderID: n.Ref.ProviderID,
+			State:      n.State,
+		})
 	}
-	c.lastEnergyAt = now
+	return samples
+}
+
+// advanceMetersLocked notifies the pluggable PowerMeter and CostMeter up to now.
+func (c *Controller) advanceMetersLocked(now time.Time) {
+	c.powerMeter.Advance(now, c.snapshotPowerSamplesLocked())
+	c.costMeter.Advance(now, c.snapshotCostSamplesLocked())
 }
 
 // clamp01 restricts a utilization ratio to the closed interval [0.0, 1.0].
