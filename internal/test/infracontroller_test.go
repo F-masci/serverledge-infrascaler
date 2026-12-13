@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -644,5 +646,138 @@ func TestPerNodePowerAndCostMeters(t *testing.T) {
 	}
 	if !almostEqual(totalCost, 0.03, 1e-12) {
 		t.Fatalf("expected 0.03 from cost.Tracker, got %.12f", totalCost)
+	}
+}
+
+func TestRAPLMeterDeltaResetAndWrapAround(t *testing.T) {
+	dir := t.TempDir()
+	energyFile := filepath.Join(dir, "energy_uj")
+	maxFile := filepath.Join(dir, "max_energy_range_uj")
+
+	if err := os.WriteFile(maxFile, []byte("10000000000\n"), 0o600); err != nil {
+		t.Fatalf("write max_energy_range_uj: %v", err)
+	}
+	if err := os.WriteFile(energyFile, []byte("5000000000\n"), 0o600); err != nil {
+		t.Fatalf("write energy_uj: %v", err)
+	}
+
+	m := power.NewRAPLMeter(dir)
+	ctx := context.Background()
+	sample := power.NodeSample{NodeName: "hw-1", State: power.NodeStateReady}
+
+	// First read initializes baseline and returns 0.
+	e0, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, true)
+	if err != nil || e0 != 0 {
+		t.Fatalf("expected 0 on baseline read, got e=%f err=%v", e0, err)
+	}
+
+	// Advance counter by 3.6e9 uJ (= 0.001 kWh).
+	if err := os.WriteFile(energyFile, []byte("8600000000\n"), 0o600); err != nil {
+		t.Fatalf("write energy_uj: %v", err)
+	}
+	e1, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, false)
+	if err != nil || !almostEqual(e1, 0.001, 1e-12) {
+		t.Fatalf("expected 0.001 kWh (reset=false), got e=%.12f err=%v", e1, err)
+	}
+	e2, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, true)
+	if err != nil || !almostEqual(e2, 0.001, 1e-12) {
+		t.Fatalf("expected 0.001 kWh (reset=true), got e=%.12f err=%v", e2, err)
+	}
+
+	// Wrap-around past max_energy_range_uj (10.0e9): (10.0e9 - 8.6e9) + 2.2e9 = 3.6e9 uJ (= 0.001 kWh).
+	if err := os.WriteFile(energyFile, []byte("2200000000\n"), 0o600); err != nil {
+		t.Fatalf("write energy_uj wrap: %v", err)
+	}
+	eWrap, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, true)
+	if err != nil || !almostEqual(eWrap, 0.001, 1e-12) {
+		t.Fatalf("expected 0.001 kWh across wrap-around, got e=%.12f err=%v", eWrap, err)
+	}
+}
+
+func TestHTTPCounterMeterAndMixedTracker(t *testing.T) {
+	var joules atomic.Int64
+	joules.Store(1_000_000)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/energy" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"energy_joules": %d}`, joules.Load())
+	}))
+	defer srv.Close()
+
+	// Mix a remote HTTP hardware counter on node-hw with a LinearMeter default on node-sim.
+	tracker := power.NewTracker(power.LinearFactory(power.Profile{IdleWatts: 36, BusyWatts: 36}))
+	tracker.SetNodeMeter("node-hw", power.NewHTTPCounterMeter("", "/energy", srv.Client()))
+
+	t0 := time.Unix(2000, 0)
+	t1 := t0.Add(10 * time.Second)
+	samples := []power.NodeSample{
+		{NodeName: "node-hw", APIURL: srv.URL, State: power.NodeStateReady},
+		{NodeName: "node-sim", State: power.NodeStateReady},
+	}
+
+	ctx := context.Background()
+	tracker.Advance(t0, samples)
+	eInit, err := tracker.IntervalEnergyKWh(ctx, t0, samples, true)
+	if err != nil || !almostEqual(eInit, 0, 1e-12) {
+		t.Fatalf("expected 0 kWh on initial baseline, got e=%.12f err=%v", eInit, err)
+	}
+
+	// Hardware node consumes 3600 J (= 0.001 kWh); linear node consumes 36W * 10s = 360 J (= 0.0001 kWh).
+	joules.Add(3600)
+	eTotal, err := tracker.IntervalEnergyKWh(ctx, t1, samples, true)
+	if err != nil || !almostEqual(eTotal, 0.0011, 1e-12) {
+		t.Fatalf("expected 0.0011 kWh from mixed HTTP+Linear tracker, got e=%.12f err=%v", eTotal, err)
+	}
+}
+
+func TestPrometheusContainerMeter(t *testing.T) {
+	var containerJoules atomic.Int64
+	containerJoules.Store(5000)
+	var lastQuery atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query" {
+			http.NotFound(w, r)
+			return
+		}
+		lastQuery.Store(r.URL.Query().Get("query"))
+		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"%d"]}]}}`, containerJoules.Load())
+	}))
+	defer srv.Close()
+
+	factory, err := power.NewFactory(power.Config{
+		Kind:          "prometheus",
+		PrometheusURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewFactory(prometheus) failed: %v", err)
+	}
+
+	m := factory()
+	ctx := context.Background()
+	sample := power.NodeSample{
+		NodeName:   "x86-1",
+		ProviderID: "docker-cid-abc123",
+		State:      power.NodeStateReady,
+	}
+
+	// First read establishes baseline (0 kWh) and formats PromQL with container ProviderID.
+	e0, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, true)
+	if err != nil || e0 != 0 {
+		t.Fatalf("expected 0 on baseline read, got e=%f err=%v", e0, err)
+	}
+	wantQuery := `sum(kepler_container_joules_total{container_id="docker-cid-abc123"})`
+	if gotQuery, _ := lastQuery.Load().(string); gotQuery != wantQuery {
+		t.Fatalf("expected PromQL %q, got %q", wantQuery, gotQuery)
+	}
+
+	// Container consumes 7200 J (= 0.002 kWh).
+	containerJoules.Add(7200)
+	e1, err := m.IntervalEnergyKWh(ctx, time.Now(), sample, true)
+	if err != nil || !almostEqual(e1, 0.002, 1e-12) {
+		t.Fatalf("expected 0.002 kWh from PrometheusMeter, got e=%.12f err=%v", e1, err)
 	}
 }

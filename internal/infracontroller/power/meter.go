@@ -2,6 +2,7 @@ package power
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -56,3 +57,40 @@ type Meter interface {
 
 // Factory creates a new per-node Meter instance when a node is first observed.
 type Factory func() Meter
+
+// Config selects and parameterizes the per-node Meter Factory for a ring.
+type Config struct {
+	Kind            string  // "linear" (default), "file", "rapl", "http", or "prometheus"
+	Profile         Profile // used when Kind is "linear"
+	FilePath        string  // counter file path when Kind is "file"
+	FileScaleToKWh  float64 // raw -> kWh multiplier when Kind is "file" (defaults to Joules)
+	RAPLPath        string  // used when Kind is "rapl"
+	HTTPURL         string  // optional fixed endpoint when Kind is "http"
+	HTTPPath        string  // per-node path (default "/energy") when Kind is "http"
+	PrometheusURL   string  // Prometheus base URL when Kind is "prometheus"
+	PrometheusQuery string  // optional PromQL template (default DefaultKeplerContainerQuery)
+}
+
+// NewFactory builds a per-node Meter Factory from cfg.
+func NewFactory(cfg Config) (Factory, error) {
+	switch cfg.Kind {
+	case "", "linear":
+		return LinearFactory(cfg.Profile), nil
+	case "file":
+		if cfg.FilePath == "" {
+			return nil, fmt.Errorf("file path is required when power meter kind is %q", cfg.Kind)
+		}
+		return FileCounterFactory(cfg.FilePath, cfg.FileScaleToKWh), nil
+	case "rapl":
+		return RAPLFactory(cfg.RAPLPath), nil
+	case "http":
+		return HTTPCounterFactory(cfg.HTTPURL, cfg.HTTPPath, nil), nil
+	case "prometheus":
+		if cfg.PrometheusURL == "" {
+			return nil, fmt.Errorf("prometheus base URL is required when power meter kind is %q", cfg.Kind)
+		}
+		return PrometheusFactory(cfg.PrometheusURL, cfg.PrometheusQuery, nil), nil
+	default:
+		return nil, fmt.Errorf("unsupported power meter kind %q (expected linear, file, rapl, http, or prometheus)", cfg.Kind)
+	}
+}

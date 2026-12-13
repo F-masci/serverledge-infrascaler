@@ -38,10 +38,15 @@ func main() {
 		cooldown      time.Duration
 		nodeMemMB     int64
 		nodeCPUs      float64
-		idleWatts     float64
-		busyWatts     float64
-		bootWatts     float64
-		drainWatts    float64
+		idleWatts         float64
+		busyWatts         float64
+		bootWatts         float64
+		drainWatts        float64
+		powerMeterKind    string
+		raplPath          string
+		powerHTTPPath     string
+		powerPromURL      string
+		powerPromQuery    string
 		allocCostHr       float64
 		dockerImage       string
 		dockerNetwork     string
@@ -71,6 +76,11 @@ func main() {
 	flag.Float64Var(&busyWatts, "busy-watts", 60.0, "full-load power draw (W) of a ready node")
 	flag.Float64Var(&bootWatts, "boot-watts", 45.0, "power draw (W) of a node while booting")
 	flag.Float64Var(&drainWatts, "drain-watts", 25.0, "power draw (W) of a node while draining")
+	flag.StringVar(&powerMeterKind, "power-meter", "linear", "power meter backend: linear | rapl | http | prometheus")
+	flag.StringVar(&raplPath, "rapl-path", power.DefaultRAPLDomainDir, "Linux sysfs RAPL domain directory (used when -power-meter=rapl)")
+	flag.StringVar(&powerHTTPPath, "power-http-path", "/energy", "per-node HTTP energy counter path (used when -power-meter=http)")
+	flag.StringVar(&powerPromURL, "power-prom-url", "", "Prometheus base URL (used when -power-meter=prometheus)")
+	flag.StringVar(&powerPromQuery, "power-prom-query", power.DefaultKeplerContainerQuery, "PromQL template for cumulative container energy in Joules")
 	flag.Float64Var(&allocCostHr, "alloc-cost-per-hour", 0.0, "optional non-energy allocation cost per node-hour")
 	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
 	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker bridge network for provisioned worker containers")
@@ -121,12 +131,23 @@ func main() {
 	}
 	defer func() { _ = provider.Close() }()
 
-	powerTracker := power.NewTracker(power.LinearFactory(power.Profile{
-		IdleWatts:  idleWatts,
-		BusyWatts:  busyWatts,
-		BootWatts:  bootWatts,
-		DrainWatts: drainWatts,
-	}))
+	powerFactory, err := power.NewFactory(power.Config{
+		Kind: powerMeterKind,
+		Profile: power.Profile{
+			IdleWatts:  idleWatts,
+			BusyWatts:  busyWatts,
+			BootWatts:  bootWatts,
+			DrainWatts: drainWatts,
+		},
+		RAPLPath:        raplPath,
+		HTTPPath:        powerHTTPPath,
+		PrometheusURL:   powerPromURL,
+		PrometheusQuery: powerPromQuery,
+	})
+	if err != nil {
+		log.Fatalf("[InfraController] %v", err)
+	}
+	powerTracker := power.NewTracker(powerFactory)
 	costTracker := cost.NewTracker(cost.HourlyFactory(allocCostHr))
 
 	cfg := infracontroller.Config{
