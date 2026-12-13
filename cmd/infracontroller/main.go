@@ -13,6 +13,8 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/grpc"
@@ -119,13 +121,13 @@ func main() {
 	}
 	defer func() { _ = provider.Close() }()
 
-	powerMeter := infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+	powerTracker := power.NewTracker(power.LinearFactory(power.Profile{
 		IdleWatts:  idleWatts,
 		BusyWatts:  busyWatts,
 		BootWatts:  bootWatts,
 		DrainWatts: drainWatts,
-	})
-	costMeter := infracontroller.NewHourlyCostMeter(allocCostHr)
+	}))
+	costTracker := cost.NewTracker(cost.HourlyFactory(allocCostHr))
 
 	cfg := infracontroller.Config{
 		Area:         area,
@@ -140,8 +142,8 @@ func main() {
 		EtcdAddress:  etcdAddr,
 		NodeMemoryMB: nodeMemMB,
 		NodeCPUs:     nodeCPUs,
-		PowerMeter:   powerMeter,
-		CostMeter:    costMeter,
+		PowerTracker: powerTracker,
+		CostTracker:  costTracker,
 	}
 
 	controller, err := infracontroller.NewController(cfg, provider)

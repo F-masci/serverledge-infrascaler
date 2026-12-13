@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"runtime"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 )
 
 const (
@@ -46,10 +49,10 @@ type Config struct {
 	NodeMemoryMB int64
 	NodeCPUs     float64
 
-	// PowerMeter is the pluggable electrical energy meter for this ring (defaults to zero-watt LinearPowerMeter).
-	PowerMeter PowerMeter
-	// CostMeter is the pluggable monetary cost meter for this ring (defaults to zero-cost HourlyCostMeter).
-	CostMeter CostMeter
+	// PowerTracker manages per-node electrical energy meters (defaults to a zero-watt LinearFactory Tracker).
+	PowerTracker *power.Tracker
+	// CostTracker manages per-node monetary cost meters (defaults to a zero-cost HourlyFactory Tracker).
+	CostTracker *cost.Tracker
 }
 
 // Validate checks that required configuration fields are present and consistent,

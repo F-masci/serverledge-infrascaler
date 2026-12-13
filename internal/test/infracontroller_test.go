@@ -16,6 +16,8 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/lb"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -338,13 +340,13 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 		DrainTimeout:      2 * time.Second,
 		DrainPollInterval: 15 * time.Millisecond,
 		LBBaseURL:         fakeLB.URL,
-		PowerMeter: infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+		PowerTracker: power.NewTracker(power.LinearFactory(power.Profile{
 			IdleWatts:  20,
 			BusyWatts:  80,
 			BootWatts:  50,
 			DrainWatts: 25,
-		}),
-		CostMeter: infracontroller.NewHourlyCostMeter(0.1),
+		})),
+		CostTracker: cost.NewTracker(cost.HourlyFactory(0.1)),
 	}, prov)
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
@@ -526,9 +528,9 @@ type fixedIntervalPowerMeter struct {
 	reads     atomic.Int32
 }
 
-func (m *fixedIntervalPowerMeter) Advance(_ time.Time, _ []infracontroller.NodePowerSample) {}
+func (m *fixedIntervalPowerMeter) Advance(_ time.Time, _ power.NodeSample) {}
 
-func (m *fixedIntervalPowerMeter) IntervalEnergyKWh(_ context.Context, _ time.Time, _ []infracontroller.NodePowerSample, _ bool) (float64, error) {
+func (m *fixedIntervalPowerMeter) IntervalEnergyKWh(_ context.Context, _ time.Time, _ power.NodeSample, _ bool) (float64, error) {
 	m.reads.Add(1)
 	return m.energyKWh, nil
 }
@@ -538,53 +540,54 @@ type fixedIntervalCostMeter struct {
 	reads atomic.Int32
 }
 
-func (m *fixedIntervalCostMeter) Advance(_ time.Time, _ []infracontroller.NodeCostSample) {}
+func (m *fixedIntervalCostMeter) Advance(_ time.Time, _ cost.NodeSample) {}
 
-func (m *fixedIntervalCostMeter) IntervalCost(_ context.Context, _ time.Time, _ []infracontroller.NodeCostSample, _ bool) (float64, error) {
+func (m *fixedIntervalCostMeter) IntervalCost(_ context.Context, _ time.Time, _ cost.NodeSample, _ bool) (float64, error) {
 	m.reads.Add(1)
 	return m.cost, nil
 }
 
 func TestPowerMeterLinearAndCustom(t *testing.T) {
-	meter := infracontroller.NewLinearPowerMeter(infracontroller.PowerProfile{
+	meter := power.NewLinearMeter(power.Profile{
 		IdleWatts:  20.0,
 		BusyWatts:  60.0,
 		BootWatts:  45.0,
 		DrainWatts: 25.0,
 	})
-	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateReady, CPUUtil: 0.5}); !almostEqual(got, 40.0, 1e-9) {
+	if got := meter.NodePowerWatts(power.NodeSample{State: power.NodeStateReady, CPUUtil: 0.5}); !almostEqual(got, 40.0, 1e-9) {
 		t.Fatalf("expected 40W at 50%% CPU, got %f", got)
 	}
-	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateProvisioning}); !almostEqual(got, 45.0, 1e-9) {
+	if got := meter.NodePowerWatts(power.NodeSample{State: power.NodeStateProvisioning}); !almostEqual(got, 45.0, 1e-9) {
 		t.Fatalf("expected 45W while provisioning, got %f", got)
 	}
-	if got := meter.NodePowerWatts(infracontroller.NodePowerSample{State: infracontroller.NodeStateDraining}); !almostEqual(got, 25.0, 1e-9) {
+	if got := meter.NodePowerWatts(power.NodeSample{State: power.NodeStateDraining}); !almostEqual(got, 25.0, 1e-9) {
 		t.Fatalf("expected 25W while draining, got %f", got)
 	}
 
-	hourly := infracontroller.NewHourlyCostMeter(3.6)
-	if got := hourly.NodeCostPerHour(infracontroller.NodeCostSample{State: infracontroller.NodeStateReady}); !almostEqual(got, 3.6, 1e-9) {
-		t.Fatalf("expected 3.6/h from HourlyCostMeter, got %f", got)
+	hourly := cost.NewHourlyMeter(3.6)
+	if got := hourly.NodeCostPerHour(cost.NodeSample{State: cost.NodeStateReady}); !almostEqual(got, 3.6, 1e-9) {
+		t.Fatalf("expected 3.6/h from HourlyMeter, got %f", got)
 	}
 
-	// Verify custom PowerMeter and CostMeter injection into Controller.
+	// Verify custom per-node power.Meter and cost.Meter injection via Controller's Trackers.
 	area := fmt.Sprintf("IC-PM-%d", time.Now().UnixNano())
 	publishTestPeer(t, area, "node-pm-1", "amd64", "amd64", "127.0.0.1:19999", 0)
 	customPower := &fixedIntervalPowerMeter{energyKWh: 0.0123}
 	customCost := &fixedIntervalCostMeter{cost: 0.456}
 	ctrl, err := infracontroller.NewController(infracontroller.Config{
-		Area:       area,
-		RingID:     "amd64",
-		Arch:       "amd64",
-		MinNodes:   1,
-		MaxNodes:   2,
-		PowerMeter: customPower,
-		CostMeter:  customCost,
+		Area:     area,
+		RingID:   "amd64",
+		Arch:     "amd64",
+		MinNodes: 1,
+		MaxNodes: 2,
 	}, &fakeNodeProvider{})
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
 	}
 	defer ctrl.Close()
+
+	ctrl.PowerTracker().SetNodeMeter("node-pm-1", customPower)
+	ctrl.CostTracker().SetNodeMeter("node-pm-1", customCost)
 
 	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
 		t.Fatalf("SyncInitialNodes failed: %v", err)
@@ -594,11 +597,52 @@ func TestPowerMeterLinearAndCustom(t *testing.T) {
 		t.Fatalf("ObserveRing failed: %v", err)
 	}
 	if customPower.reads.Load() != 1 || !almostEqual(obs.IntervalEnergyKwh, 0.0123, 1e-9) {
-		t.Fatalf("expected custom PowerMeter to return 0.0123 kWh directly, reads=%d energy=%f",
+		t.Fatalf("expected custom power.Meter to return 0.0123 kWh directly, reads=%d energy=%f",
 			customPower.reads.Load(), obs.IntervalEnergyKwh)
 	}
 	if customCost.reads.Load() != 1 || !almostEqual(obs.IntervalAllocationCost, 0.456, 1e-9) {
-		t.Fatalf("expected custom CostMeter to return 0.456 directly, reads=%d cost=%f",
+		t.Fatalf("expected custom cost.Meter to return 0.456 directly, reads=%d cost=%f",
 			customCost.reads.Load(), obs.IntervalAllocationCost)
+	}
+}
+
+func TestPerNodePowerAndCostMeters(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	t1 := t0.Add(10 * time.Second)
+
+	// Per-ring power.Tracker: node-a has an explicit override (72W), node-b uses ring default (36W).
+	// Over 10s: (72 + 36) * 10 / 3_600_000 = 0.0003 kWh.
+	pt := power.NewTracker(power.LinearFactory(power.Profile{IdleWatts: 36, BusyWatts: 36}))
+	pt.SetNodeMeter("node-a", power.NewLinearMeter(power.Profile{IdleWatts: 72, BusyWatts: 72}))
+
+	powerSamples := []power.NodeSample{
+		{NodeName: "node-a", RingID: "ring-x86", State: power.NodeStateReady, CPUUtil: 0},
+		{NodeName: "node-b", RingID: "ring-x86", State: power.NodeStateReady, CPUUtil: 0},
+	}
+	pt.Advance(t0, powerSamples)
+	energy, err := pt.IntervalEnergyKWh(context.Background(), t1, powerSamples, true)
+	if err != nil {
+		t.Fatalf("IntervalEnergyKWh failed: %v", err)
+	}
+	if !almostEqual(energy, 0.0003, 1e-12) {
+		t.Fatalf("expected 0.0003 kWh from power.Tracker, got %.12f", energy)
+	}
+
+	// Per-ring cost.Tracker: node-a has an explicit override (7.2/h), node-b uses ring default (3.6/h).
+	// Over 10s: (0.002 + 0.001) * 10 = 0.03.
+	ct := cost.NewTracker(cost.HourlyFactory(3.6))
+	ct.SetNodeMeter("node-a", cost.NewHourlyMeter(7.2))
+
+	costSamples := []cost.NodeSample{
+		{NodeName: "node-a", RingID: "ring-x86", State: cost.NodeStateReady},
+		{NodeName: "node-b", RingID: "ring-x86", State: cost.NodeStateReady},
+	}
+	ct.Advance(t0, costSamples)
+	totalCost, err := ct.IntervalCost(context.Background(), t1, costSamples, true)
+	if err != nil {
+		t.Fatalf("IntervalCost failed: %v", err)
+	}
+	if !almostEqual(totalCost, 0.03, 1e-12) {
+		t.Fatalf("expected 0.03 from cost.Tracker, got %.12f", totalCost)
 	}
 }

@@ -130,16 +130,16 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	stateVersion := c.stateVersion
 	c.mu.Unlock()
 
-	// Delegate electrical energy and monetary cost reading/integration outside the lock
+	// Delegate per-node electrical energy and monetary cost reading/integration outside the lock
 	// so hardware/network meters (RAPL, Kepler, billing APIs) never block controller transitions.
-	energyKWh, err := c.powerMeter.IntervalEnergyKWh(ctx, now, powerSamples, resetInterval)
+	energyKWh, err := c.powerTracker.IntervalEnergyKWh(ctx, now, powerSamples, resetInterval)
 	if err != nil {
-		log.Printf("[InfraController][%s] failed to read interval energy from PowerMeter: %v", c.cfg.RingID, err)
+		log.Printf("[InfraController][%s] failed to read interval energy from PowerTracker: %v", c.cfg.RingID, err)
 		energyKWh = 0
 	}
-	allocCost, err := c.costMeter.IntervalCost(ctx, now, costSamples, resetInterval)
+	allocCost, err := c.costTracker.IntervalCost(ctx, now, costSamples, resetInterval)
 	if err != nil {
-		log.Printf("[InfraController][%s] failed to read interval cost from CostMeter: %v", c.cfg.RingID, err)
+		log.Printf("[InfraController][%s] failed to read interval cost from CostTracker: %v", c.cfg.RingID, err)
 		allocCost = 0
 	}
 

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/api"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/protobuf/proto"
@@ -32,12 +34,12 @@ type managedNode struct {
 // Controller manages scaling, lifecycle transitions, quotas, idempotent command
 // tracking, and observations for a single homogeneous ring (machine_tag).
 type Controller struct {
-	mu         sync.Mutex
-	cfg        Config
-	provider   NodeProvider
-	powerMeter PowerMeter
-	costMeter  CostMeter
-	httpClient *http.Client
+	mu           sync.Mutex
+	cfg          Config
+	provider     NodeProvider
+	powerTracker *power.Tracker
+	costTracker  *cost.Tracker
+	httpClient   *http.Client
 
 	nodes        map[string]*managedNode
 	commands     map[string]*infrascalerv1.ScalingResult
@@ -61,27 +63,37 @@ func NewController(cfg Config, provider NodeProvider) (*Controller, error) {
 		return nil, fmt.Errorf("node provider is required")
 	}
 
-	powerMeter := cfg.PowerMeter
-	if powerMeter == nil {
-		powerMeter = NewLinearPowerMeter(PowerProfile{})
+	powerTracker := cfg.PowerTracker
+	if powerTracker == nil {
+		powerTracker = power.NewTracker(nil)
 	}
-	costMeter := cfg.CostMeter
-	if costMeter == nil {
-		costMeter = NewHourlyCostMeter(0)
+	costTracker := cfg.CostTracker
+	if costTracker == nil {
+		costTracker = cost.NewTracker(nil)
 	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Controller{
-		cfg:        cfg,
-		provider:   provider,
-		powerMeter: powerMeter,
-		costMeter:  costMeter,
-		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
-		nodes:      make(map[string]*managedNode),
-		commands:   make(map[string]*infrascalerv1.ScalingResult),
-		bgCtx:      bgCtx,
-		bgCancel:   bgCancel,
+		cfg:          cfg,
+		provider:     provider,
+		powerTracker: powerTracker,
+		costTracker:  costTracker,
+		httpClient:   &http.Client{Timeout: defaultHTTPTimeout},
+		nodes:        make(map[string]*managedNode),
+		commands:     make(map[string]*infrascalerv1.ScalingResult),
+		bgCtx:        bgCtx,
+		bgCancel:     bgCancel,
 	}, nil
+}
+
+// PowerTracker returns the per-node power meter tracker managed by this controller.
+func (c *Controller) PowerTracker() *power.Tracker {
+	return c.powerTracker
+}
+
+// CostTracker returns the per-node monetary cost meter tracker managed by this controller.
+func (c *Controller) CostTracker() *cost.Tracker {
+	return c.costTracker
 }
 
 // Close cancels background scaling goroutines and waits for them to finish.
@@ -369,9 +381,14 @@ func (c *Controller) runScaleIn(cmd *infrascalerv1.ScalingCommand, ref NodeRef) 
 	now := time.Now()
 	c.mu.Lock()
 	c.advanceMetersLocked(now)
+	pSample, cSample, hadNode := c.nodeSamplesLocked(ref.NodeName)
 	delete(c.nodes, ref.NodeName)
 	c.stateVersion++
 	c.mu.Unlock()
+	if hadNode {
+		c.powerTracker.RetireNode(c.bgCtx, now, pSample)
+		c.costTracker.RetireNode(c.bgCtx, now, cSample)
+	}
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, "", ref.NodeName, true)
 	log.Printf("[InfraController][%s] scale-in completed for node %s", c.cfg.RingID, ref.NodeName)
@@ -473,9 +490,14 @@ func (c *Controller) removeNodeAndMarkFailed(commandID, nodeName, reason string)
 	now := time.Now()
 	c.mu.Lock()
 	c.advanceMetersLocked(now)
+	pSample, cSample, hadNode := c.nodeSamplesLocked(nodeName)
 	delete(c.nodes, nodeName)
 	c.stateVersion++
 	c.mu.Unlock()
+	if hadNode {
+		c.powerTracker.RetireNode(c.bgCtx, now, pSample)
+		c.costTracker.RetireNode(c.bgCtx, now, cSample)
+	}
 
 	c.updateCommandOutcome(commandID, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED, reason, nodeName, true)
 }
@@ -592,15 +614,38 @@ func (c *Controller) nextNodeNameLocked() string {
 	}
 }
 
-// snapshotPowerSamplesLocked builds a slice of NodePowerSample for all currently managed nodes.
-func (c *Controller) snapshotPowerSamplesLocked() []NodePowerSample {
-	samples := make([]NodePowerSample, 0, len(c.nodes))
-	for _, n := range c.nodes {
-		samples = append(samples, NodePowerSample{
+// nodeSamplesLocked builds power and cost samples for a single managed node.
+func (c *Controller) nodeSamplesLocked(nodeName string) (power.NodeSample, cost.NodeSample, bool) {
+	n, ok := c.nodes[nodeName]
+	if !ok {
+		return power.NodeSample{}, cost.NodeSample{}, false
+	}
+	return power.NodeSample{
 			NodeName:   n.Ref.NodeName,
+			RingID:     c.cfg.RingID,
 			ProviderID: n.Ref.ProviderID,
 			APIURL:     n.Ref.APIURL,
-			State:      n.State,
+			State:      power.NodeState(n.State),
+			CPUUtil:    n.LastCPUUtil,
+			MemUtil:    n.LastMemUtil,
+		}, cost.NodeSample{
+			NodeName:   n.Ref.NodeName,
+			RingID:     c.cfg.RingID,
+			ProviderID: n.Ref.ProviderID,
+			State:      cost.NodeState(n.State),
+		}, true
+}
+
+// snapshotPowerSamplesLocked builds a slice of power.NodeSample for all currently managed nodes.
+func (c *Controller) snapshotPowerSamplesLocked() []power.NodeSample {
+	samples := make([]power.NodeSample, 0, len(c.nodes))
+	for _, n := range c.nodes {
+		samples = append(samples, power.NodeSample{
+			NodeName:   n.Ref.NodeName,
+			RingID:     c.cfg.RingID,
+			ProviderID: n.Ref.ProviderID,
+			APIURL:     n.Ref.APIURL,
+			State:      power.NodeState(n.State),
 			CPUUtil:    n.LastCPUUtil,
 			MemUtil:    n.LastMemUtil,
 		})
@@ -608,23 +653,24 @@ func (c *Controller) snapshotPowerSamplesLocked() []NodePowerSample {
 	return samples
 }
 
-// snapshotCostSamplesLocked builds a slice of NodeCostSample for all currently managed nodes.
-func (c *Controller) snapshotCostSamplesLocked() []NodeCostSample {
-	samples := make([]NodeCostSample, 0, len(c.nodes))
+// snapshotCostSamplesLocked builds a slice of cost.NodeSample for all currently managed nodes.
+func (c *Controller) snapshotCostSamplesLocked() []cost.NodeSample {
+	samples := make([]cost.NodeSample, 0, len(c.nodes))
 	for _, n := range c.nodes {
-		samples = append(samples, NodeCostSample{
+		samples = append(samples, cost.NodeSample{
 			NodeName:   n.Ref.NodeName,
+			RingID:     c.cfg.RingID,
 			ProviderID: n.Ref.ProviderID,
-			State:      n.State,
+			State:      cost.NodeState(n.State),
 		})
 	}
 	return samples
 }
 
-// advanceMetersLocked notifies the pluggable PowerMeter and CostMeter up to now.
+// advanceMetersLocked notifies the per-node PowerTracker and CostTracker up to now.
 func (c *Controller) advanceMetersLocked(now time.Time) {
-	c.powerMeter.Advance(now, c.snapshotPowerSamplesLocked())
-	c.costMeter.Advance(now, c.snapshotCostSamplesLocked())
+	c.powerTracker.Advance(now, c.snapshotPowerSamplesLocked())
+	c.costTracker.Advance(now, c.snapshotCostSamplesLocked())
 }
 
 // clamp01 restricts a utilization ratio to the closed interval [0.0, 1.0].
