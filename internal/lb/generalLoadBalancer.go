@@ -562,9 +562,6 @@ func (b *GeneralLoadBalancer) selectArchitectureRandom() string {
 // AddTarget Echo requires this method for dynamic load-balancing.
 // It simply inserts a new node in the respective ring.
 func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	// Depending on the machine_tag, the node is placed in the correct ring.
 	// If the ring does not yet exist, it is created lazily.
 	tag := getTargetMachineTag(t)
@@ -579,7 +576,13 @@ func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 		return false
 	}
 
+	// Poll /status outside b.mu so freshly started workers finish binding HTTP before
+	// being added to the hash ring and waking scale-to-zero held requests.
 	nodeInfo := GetSingleTargetInfo(t)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
 	// Every time we add a node, we set the information about its available memory.
 	if nodeInfo != nil {
 		// Update will update the freeMemory only if the information in nodeInfo is fresher

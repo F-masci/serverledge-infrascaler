@@ -352,14 +352,24 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 }
 
 // GetSingleTargetInfo queries GET /status on target via the shared registration.FetchNodeStatus helper.
+// FIXME: This is a temporary workaround. The retry logic should be moved into FetchNodeStatus itself,
+// and the LB should not need to know about it. In addition, the retry logic should be configurable via
+// a timeout or max attempts, rather than hard-coded.
 func GetSingleTargetInfo(target *middleware.ProxyTarget) *registration.StatusInformation {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	statusInfo, err := registration.FetchNodeStatus(ctx, nil, target.URL.String())
-	if err != nil {
-		log.Printf("Failed to get status from target %s: %v", target.Name, err)
-		return nil
+	// Retry briefly so a freshly registered worker has time to finish binding its HTTP server
+	// before being exposed in the hash ring and waking held scale-to-zero requests.
+	for attempt := 0; attempt < 15; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		statusInfo, err := registration.FetchNodeStatus(ctx, nil, target.URL.String())
+		cancel()
+		if err == nil {
+			return statusInfo
+		}
+		if attempt < 14 {
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			log.Printf("Failed to get status from target %s: %v", target.Name, err)
+		}
 	}
-	return statusInfo
+	return nil
 }
