@@ -208,6 +208,33 @@ func getTargets(region string) ([]*middleware.ProxyTarget, error) {
 	return targets, nil
 }
 
+// syncWakeableRings registers all per-ring Infra Controllers discovered in etcd with the
+// LB's WakeOnDemandHolder so 0-node rings trigger scaling exclusively on their Infra Controller.
+func syncWakeableRings(balancer middleware.ProxyBalancer, region string) {
+	glb, ok := balancer.(*GeneralLoadBalancer)
+	if !ok {
+		return
+	}
+
+	holder := glb.wakeHolder
+	ics, err := registration.GetInfraControllersInArea(region)
+	if err != nil {
+		log.Printf("[LB][WakeOnDemand] failed to discover infra controllers: %v\n", err)
+		return
+	}
+
+	for ringID, ic := range ics {
+		addr := fmt.Sprintf("%s:%d", ic.IPAddress, ic.APIPort)
+		ringTimeout := time.Duration(ic.HoldTimeoutS * float64(time.Second))
+		holder.RegisterRing(ringID, ic.Arch, ringTimeout, NewGRPCRingWaker(addr))
+
+		// If MAB is enabled, add the ring as an arm to the bandit manager for exploration/exploitation.
+		if glb.mode == MAB && holder.IsWakeable(ringID) {
+			mab.GlobalBanditManager.AddArmToAll(ringID)
+		}
+	}
+}
+
 // updateTargets keeps the load balancer's target list synchronized with etcd in
 // a single goroutine (avoiding concurrent writes to currentTargets). It combines
 // immediate membership reconciliation driven by etcd watch events with a periodic
@@ -224,12 +251,24 @@ func updateTargets(ctx context.Context, balancer middleware.ProxyBalancer, regio
 	if err != nil {
 		log.Printf("[LB]: Cannot start etcd watch for area %s, falling back to periodic polling: %v\n", region, err)
 	}
+	icWatchEvents, err := registration.WatchInfraControllers(ctx, region)
+	if err != nil {
+		log.Printf("[LB][WakeOnDemand]: Cannot start etcd watch for infra controllers in area %s: %v\n", region, err)
+	}
+	syncWakeableRings(balancer, region)
 
 	for {
 		select {
 		case <-ctx.Done():
 			// Proxy is shutting down; stop the background reconciliation loop cleanly.
 			return
+		case _, ok := <-icWatchEvents:
+			// Event-driven discovery when an Infra Controller registers or restarts in etcd.
+			if !ok {
+				icWatchEvents = nil
+				continue
+			}
+			syncWakeableRings(balancer, region)
 		case _, ok := <-watchEvents:
 			// Immediate membership change (node join/leave/metadata change) from etcd watch.
 			if !ok {

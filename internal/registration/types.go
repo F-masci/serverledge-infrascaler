@@ -17,6 +17,7 @@ type NodeRegistration struct {
 	UDPPort           int
 	IsLoadBalancer    bool
 	IsInfraController bool
+	HoldTimeoutS      float64
 }
 
 type StatusInformation struct {

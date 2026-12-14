@@ -622,6 +622,50 @@ func (x *GetCommandStatusRequest) GetCommandId() string {
 	return ""
 }
 
+type WakeRingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RingId        string                 `protobuf:"bytes,1,opt,name=ring_id,json=ringId,proto3" json:"ring_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WakeRingRequest) Reset() {
+	*x = WakeRingRequest{}
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WakeRingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WakeRingRequest) ProtoMessage() {}
+
+func (x *WakeRingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WakeRingRequest.ProtoReflect.Descriptor instead.
+func (*WakeRingRequest) Descriptor() ([]byte, []int) {
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *WakeRingRequest) GetRingId() string {
+	if x != nil {
+		return x.RingId
+	}
+	return ""
+}
+
 var File_infrascaler_v1_scaling_proto protoreflect.FileDescriptor
 
 const file_infrascaler_v1_scaling_proto_rawDesc = "" +
@@ -679,7 +723,9 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x0f_completed_at_s\"8\n" +
 	"\x17GetCommandStatusRequest\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x01 \x01(\tR\tcommandId*\x9b\x01\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\"*\n" +
+	"\x0fWakeRingRequest\x12\x17\n" +
+	"\aring_id\x18\x01 \x01(\tR\x06ringId*\x9b\x01\n" +
 	"\x11ScalingActionKind\x12#\n" +
 	"\x1fSCALING_ACTION_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18SCALING_ACTION_KIND_HOLD\x10\x01\x12!\n" +
@@ -691,11 +737,12 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x18COMMAND_OUTCOME_REJECTED\x10\x02\x12\x1f\n" +
 	"\x1bCOMMAND_OUTCOME_IN_PROGRESS\x10\x03\x12\x1d\n" +
 	"\x19COMMAND_OUTCOME_COMPLETED\x10\x04\x12\x1a\n" +
-	"\x16COMMAND_OUTCOME_FAILED\x10\x052\xa0\x02\n" +
+	"\x16COMMAND_OUTCOME_FAILED\x10\x052\xec\x02\n" +
 	"\x16InfraControllerService\x12R\n" +
 	"\vObserveRing\x12\".infrascaler.v1.ObserveRingRequest\x1a\x1f.infrascaler.v1.RingObservation\x12V\n" +
 	"\x15ExecuteScalingCommand\x12\x1e.infrascaler.v1.ScalingCommand\x1a\x1d.infrascaler.v1.ScalingResult\x12Z\n" +
-	"\x10GetCommandStatus\x12'.infrascaler.v1.GetCommandStatusRequest\x1a\x1d.infrascaler.v1.ScalingResultBUZSgithub.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1;infrascalerv1b\x06proto3"
+	"\x10GetCommandStatus\x12'.infrascaler.v1.GetCommandStatusRequest\x1a\x1d.infrascaler.v1.ScalingResult\x12J\n" +
+	"\bWakeRing\x12\x1f.infrascaler.v1.WakeRingRequest\x1a\x1d.infrascaler.v1.ScalingResultBUZSgithub.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1;infrascalerv1b\x06proto3"
 
 var (
 	file_infrascaler_v1_scaling_proto_rawDescOnce sync.Once
@@ -710,7 +757,7 @@ func file_infrascaler_v1_scaling_proto_rawDescGZIP() []byte {
 }
 
 var file_infrascaler_v1_scaling_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_infrascaler_v1_scaling_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_infrascaler_v1_scaling_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_infrascaler_v1_scaling_proto_goTypes = []any{
 	(ScalingActionKind)(0),          // 0: infrascaler.v1.ScalingActionKind
 	(CommandOutcome)(0),             // 1: infrascaler.v1.CommandOutcome
@@ -719,6 +766,7 @@ var file_infrascaler_v1_scaling_proto_goTypes = []any{
 	(*ScalingCommand)(nil),          // 4: infrascaler.v1.ScalingCommand
 	(*ScalingResult)(nil),           // 5: infrascaler.v1.ScalingResult
 	(*GetCommandStatusRequest)(nil), // 6: infrascaler.v1.GetCommandStatusRequest
+	(*WakeRingRequest)(nil),         // 7: infrascaler.v1.WakeRingRequest
 }
 var file_infrascaler_v1_scaling_proto_depIdxs = []int32{
 	0, // 0: infrascaler.v1.ScalingCommand.action:type_name -> infrascaler.v1.ScalingActionKind
@@ -727,11 +775,13 @@ var file_infrascaler_v1_scaling_proto_depIdxs = []int32{
 	2, // 3: infrascaler.v1.InfraControllerService.ObserveRing:input_type -> infrascaler.v1.ObserveRingRequest
 	4, // 4: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:input_type -> infrascaler.v1.ScalingCommand
 	6, // 5: infrascaler.v1.InfraControllerService.GetCommandStatus:input_type -> infrascaler.v1.GetCommandStatusRequest
-	3, // 6: infrascaler.v1.InfraControllerService.ObserveRing:output_type -> infrascaler.v1.RingObservation
-	5, // 7: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:output_type -> infrascaler.v1.ScalingResult
-	5, // 8: infrascaler.v1.InfraControllerService.GetCommandStatus:output_type -> infrascaler.v1.ScalingResult
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
+	7, // 6: infrascaler.v1.InfraControllerService.WakeRing:input_type -> infrascaler.v1.WakeRingRequest
+	3, // 7: infrascaler.v1.InfraControllerService.ObserveRing:output_type -> infrascaler.v1.RingObservation
+	5, // 8: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:output_type -> infrascaler.v1.ScalingResult
+	5, // 9: infrascaler.v1.InfraControllerService.GetCommandStatus:output_type -> infrascaler.v1.ScalingResult
+	5, // 10: infrascaler.v1.InfraControllerService.WakeRing:output_type -> infrascaler.v1.ScalingResult
+	7, // [7:11] is the sub-list for method output_type
+	3, // [3:7] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
 	3, // [3:3] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
@@ -749,7 +799,7 @@ func file_infrascaler_v1_scaling_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_infrascaler_v1_scaling_proto_rawDesc), len(file_infrascaler_v1_scaling_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -110,6 +110,9 @@ func registerToEtcd(target registrationTarget) error {
 	SelfRegistration = reg
 
 	payload := fmt.Sprintf("%s;%d;%d;%s;%s", reg.IPAddress, reg.APIPort, reg.UDPPort, arch, machineTag)
+	if reg.HoldTimeoutS > 0 {
+		payload = fmt.Sprintf("%s;%g", payload, reg.HoldTimeoutS)
+	}
 
 	// Save component registration under the target's etcd namespace with the active lease.
 	etcdKey := target.etcdKey(reg)
@@ -147,9 +150,13 @@ func RegisterLoadBalancer() error {
 }
 
 // RegisterInfraController registers this process as a per-ring Infra Controller
-// under registry/<area>/__ic/<ring_id>/<key> advertising its gRPC listen port.
-func RegisterInfraController(grpcPort int) error {
-	return registerToEtcd(infraControllerRegistrationTarget{grpcPort: grpcPort})
+// under registry/<area>/__ic/<ring_id>/<key> advertising its gRPC listen port
+// and optional per-ring scale-to-zero hold timeout (seconds).
+func RegisterInfraController(grpcPort int, holdTimeoutS float64) error {
+	return registerToEtcd(infraControllerRegistrationTarget{
+		grpcPort:     grpcPort,
+		holdTimeoutS: holdTimeoutS,
+	})
 }
 
 func keepAliveLease(leaseID clientv3.LeaseID) {
@@ -193,6 +200,12 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 	if len(split) > 4 && split[4] != "" {
 		machineTag = split[4]
 	}
+	var holdTimeoutS float64
+	if len(split) > 5 && split[5] != "" {
+		if parsed, parseErr := strconv.ParseFloat(split[5], 64); parseErr == nil && parsed > 0 {
+			holdTimeoutS = parsed
+		}
+	}
 
 	return NodeRegistration{
 		NodeID: node.NodeID{
@@ -201,9 +214,10 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 			Arch:       arch,
 			MachineTag: machineTag,
 		},
-		IPAddress: ipAddress,
-		APIPort:   apiPort,
-		UDPPort:   udpPort,
+		IPAddress:    ipAddress,
+		APIPort:      apiPort,
+		UDPPort:      udpPort,
+		HoldTimeoutS: holdTimeoutS,
 	}, nil
 }
 
@@ -283,6 +297,32 @@ func GetLBInArea(area string) (map[string]NodeRegistration, error) {
 	return servers, nil
 }
 
+// GetInfraControllersInArea returns all per-ring Infra Controllers registered in area.
+func GetInfraControllersInArea(area string) (map[string]NodeRegistration, error) {
+	prefix := areaEtcdKey(area)
+	baseDir := path.Join(prefix, registryInfraControllerDirectory)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	resp, err := etcdClient.Get(ctx, baseDir, clientv3.WithPrefix())
+	if err != nil {
+		utils.TriggerEtcdReconnection()
+		return nil, fmt.Errorf("could not read infra controllers from etcd: %v", err)
+	}
+
+	controllers := make(map[string]NodeRegistration)
+	for _, s := range resp.Kvs {
+		key := path.Base(string(s.Key))
+		reg, err := parseEtcdRegisteredNode(area, key, s.Value)
+		if err == nil {
+			reg.IsInfraController = true
+			controllers[reg.routingTag()] = reg
+		}
+	}
+	return controllers, nil
+}
+
 // IsRegistered reports whether this process currently holds an active etcd registration lease.
 func IsRegistered() bool {
 	leaseMu.Lock()
@@ -318,16 +358,36 @@ func Deregister() error {
 }
 
 // WatchAreaNodes watches etcd membership changes (PUT/DELETE) for worker nodes
-// in the given area, ignoring load balancer keys under __lb.
+// in the given area, ignoring load balancer and infra-controller keys under __lb / __ic.
 // The returned channel receives a signal whenever membership changes and is
 // closed when ctx is canceled.
 func WatchAreaNodes(ctx context.Context, area string) (<-chan struct{}, error) {
+	baseDir := areaEtcdKey(area)
+	return watchEtcdPrefix(ctx, baseDir, isWorkerNodeKey)
+}
+
+// WatchInfraControllers watches etcd registration changes (PUT/DELETE) for per-ring
+// Infra Controllers in the given area under __ic.
+func WatchInfraControllers(ctx context.Context, area string) (<-chan struct{}, error) {
+	baseDir := areaEtcdKey(area)
+	return watchEtcdPrefix(ctx, baseDir, isInfraControllerKey)
+}
+
+// WatchLoadBalancers watches etcd registration changes (PUT/DELETE) for load balancers
+// in the given area under __lb.
+func WatchLoadBalancers(ctx context.Context, area string) (<-chan struct{}, error) {
+	baseDir := areaEtcdKey(area)
+	return watchEtcdPrefix(ctx, baseDir, isLoadBalancerKey)
+}
+
+// watchEtcdPrefix watches etcd changes (PUT/DELETE) for keys under baseDir,
+// triggering a notification when isRelevant returns true for at least one changed key.
+func watchEtcdPrefix(ctx context.Context, baseDir string, isRelevant func(baseDir string, key string) bool) (<-chan struct{}, error) {
 	client, err := utils.GetEtcdClient()
 	if err != nil {
 		return nil, err
 	}
 
-	baseDir := areaEtcdKey(area)
 	// Buffer size 1 coalesces bursts of rapid etcd events into a single pending
 	// notification without blocking the watch goroutine.
 	events := make(chan struct{}, 1)
@@ -344,14 +404,13 @@ func WatchAreaNodes(ctx context.Context, area string) (<-chan struct{}, error) {
 			for wresp := range watchCh {
 				if wresp.Canceled {
 					if err := wresp.Err(); err != nil && ctx.Err() == nil {
-						log.Printf("[Registry] etcd watch canceled for area %s: %v", area, err)
+						log.Printf("[Registry] etcd watch canceled: %v", err)
 					}
 					break
 				}
-				// Ignore control-plane registrations under __lb and __ic.
 				relevant := false
 				for _, ev := range wresp.Events {
-					if !isSystemComponentKey(baseDir, string(ev.Kv.Key)) {
+					if isRelevant(baseDir, string(ev.Kv.Key)) {
 						relevant = true
 						break
 					}

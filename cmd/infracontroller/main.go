@@ -36,6 +36,7 @@ func main() {
 		bootTimeout   time.Duration
 		drainTimeout  time.Duration
 		cooldown      time.Duration
+		holdTimeout   time.Duration
 		nodeMemMB     int64
 		nodeCPUs      float64
 		idleWatts         float64
@@ -70,6 +71,7 @@ func main() {
 	flag.DurationVar(&bootTimeout, "boot-timeout", 60*time.Second, "maximum wait for a provisioned node to register in etcd")
 	flag.DurationVar(&drainTimeout, "drain-timeout", 30*time.Second, "maximum wait for in-flight requests to drain during scale-in")
 	flag.DurationVar(&cooldown, "cooldown", 0, "minimum interval between consecutive scaling transitions")
+	flag.DurationVar(&holdTimeout, "hold-timeout", 0, "per-ring request holding timeout for scale-to-zero (0 = use LB default or disabled)")
 	flag.Int64Var(&nodeMemMB, "node-memory-mb", 1024, "memory capacity (MB) per provisioned worker node")
 	flag.Float64Var(&nodeCPUs, "node-cpus", 2.0, "CPU capacity (cores) per provisioned worker node")
 	flag.Float64Var(&idleWatts, "idle-watts", 20.0, "idle power draw (W) of a ready node")
@@ -107,7 +109,7 @@ func main() {
 		node.LocalNode.Arch = arch
 	}
 	grpcPort := parseListenPort(listenAddr)
-	if err := registration.RegisterInfraController(grpcPort); err != nil {
+	if err := registration.RegisterInfraController(grpcPort, holdTimeout.Seconds()); err != nil {
 		log.Fatalf("[InfraController] failed to register in etcd: %v", err)
 	}
 	defer func() { _ = registration.Deregister() }()

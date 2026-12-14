@@ -781,3 +781,42 @@ func TestPrometheusContainerMeter(t *testing.T) {
 		t.Fatalf("expected 0.002 kWh from PrometheusMeter, got e=%.12f err=%v", e1, err)
 	}
 }
+
+func TestScaleToZeroWakeOnDemandAndTimeout(t *testing.T) {
+	// Case 1: 3 concurrent requests arrive on a 0-node ring -> waker triggers once, all 3 wake up on NotifyReady.
+	holder := lb.NewWakeOnDemandHolder(0)
+	var wakeCalls atomic.Int32
+	holder.RegisterRing("amd64", "amd64", 500*time.Millisecond, func(_ context.Context, ringID string) error {
+		wakeCalls.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		holder.NotifyReady(ringID)
+		return nil
+	})
+	// Case 2: a second ring on the same holder with a shorter per-ring hold timeout times out independently.
+	holder.RegisterRing("arm64", "arm64", 50*time.Millisecond, func(_ context.Context, _ string) error {
+		return nil
+	})
+
+	var wg sync.WaitGroup
+	var wokenCount atomic.Int32
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if holder.HoldAndWake(context.Background(), "amd64") {
+				wokenCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wokenCount.Load() != 3 {
+		t.Fatalf("expected all 3 held requests to wake up, got %d", wokenCount.Load())
+	}
+	if wakeCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 wake-on-demand trigger, got %d", wakeCalls.Load())
+	}
+
+	if holder.HoldAndWake(context.Background(), "arm64") {
+		t.Fatalf("expected HoldAndWake on arm64 to time out and return false")
+	}
+}

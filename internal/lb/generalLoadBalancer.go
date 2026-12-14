@@ -62,6 +62,10 @@ type GeneralLoadBalancer struct {
 	//
 	// It is updated in AddTarget whenever a new tag appears.
 	architectures []string
+
+	// wakeHolder optionally holds incoming requests when a compatible ring is scaled to zero
+	// and triggers wake-on-demand against the ring's Infra Controller.
+	wakeHolder *WakeOnDemandHolder
 }
 
 // NewGeneralLoadBalancer Constructor
@@ -83,6 +87,12 @@ func NewGeneralLoadBalancer(targets []*middleware.ProxyTarget) *GeneralLoadBalan
 
 	b.mode = config.GetString(config.LB_MODE, RR)
 	log.Printf("LB mode set to %s\n", b.mode)
+
+	defaultHoldTimeout := time.Duration(config.GetFloat(config.LB_HOLD_TIMEOUT_S, 0.0) * float64(time.Second))
+	b.wakeHolder = NewWakeOnDemandHolder(defaultHoldTimeout)
+	if defaultHoldTimeout > 0 {
+		log.Printf("[LB] Scale-to-zero default hold_timeout=%.2fs\n", defaultHoldTimeout.Seconds())
+	}
 
 	// To stay consistent with the old RoundRobinLoadBalancer, we still receive a
 	// single target list that contains all nodes.
@@ -187,6 +197,32 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 		log.Printf("[LB] Unable to select a compatible tag for function '%s'\n", funcName)
 		setHardwareNotSupported(c, funcName)
 		return nil
+	}
+
+	// Policy-first scale-to-zero: if the selected ring currently has 0 ready nodes
+	// and is wakeable, hold the request and trigger wake-on-demand on that specific ring.
+	ring := b.rings[targetTag]
+	isEmptyRing := ring == nil || ring.Size() == 0
+	if isEmptyRing && b.wakeHolder.IsWakeable(targetTag) {
+		b.mu.Unlock()
+		woken := b.wakeHolder.HoldAndWake(c.Request().Context(), targetTag)
+		b.mu.Lock()
+
+		if !woken {
+			// The hold timeout expired or the context was canceled before a node became ready.
+			// In MAB mode, we resolve the selection with a failure reason.
+			// This is important because the MAB policy has already incremented InFlight for the selected arm.
+			// If we don't resolve it, the arm will remain in-flight indefinitely, skewing future decisions.
+			if b.mode == MAB {
+				bandit := mab.GlobalBanditManager.GetBandit(funcName)
+				bandit.ResolveSelection(targetTag, "", ctx, nil, nil)
+			}
+
+			RingTelemetry.RecordRejection(targetTag)
+			log.Printf("[LB][WakeOnDemand] Hold timeout for function '%s' on ring '%s'\n", funcName, targetTag)
+			setHardwareNotSupported(c, funcName)
+			return nil
+		}
 	}
 
 	if b.mode == MAB {
@@ -427,6 +463,13 @@ func (b *GeneralLoadBalancer) compatibleTagsForFunction(fun *function.Function) 
 		)
 	}
 
+	// Policy-first scale-to-zero: include compatible wakeable rings even when scaled to 0 nodes.
+	for _, wakeTag := range b.wakeHolder.CompatibleWakeRings(fun) {
+		if !containsString(compatibleTags, wakeTag) {
+			compatibleTags = append(compatibleTags, wakeTag)
+		}
+	}
+
 	log.Printf("[LB] Compatible tags for function '%s': %v\n", fun.Name, compatibleTags)
 	return compatibleTags
 }
@@ -434,7 +477,7 @@ func (b *GeneralLoadBalancer) compatibleTagsForFunction(fun *function.Function) 
 // selectArchitectureRRFrom performs Round Robin only over the supplied compatible tags.
 // It preserves the deterministic global order stored in b.architectures.
 func (b *GeneralLoadBalancer) selectArchitectureRRFrom(tags []string) string {
-	if len(tags) == 0 || len(b.architectures) == 0 {
+	if len(tags) == 0 {
 		return ""
 	}
 
@@ -447,7 +490,8 @@ func (b *GeneralLoadBalancer) selectArchitectureRRFrom(tags []string) string {
 		}
 
 		ring := b.rings[tag]
-		if ring == nil || ring.Size() == 0 {
+		isEmptyRing := ring == nil || ring.Size() == 0
+		if isEmptyRing && !b.wakeHolder.IsWakeable(tag) {
 			continue
 		}
 
@@ -455,7 +499,8 @@ func (b *GeneralLoadBalancer) selectArchitectureRRFrom(tags []string) string {
 		return tag
 	}
 
-	return ""
+	// Fallback for wakeable tags not yet seen in b.architectures (0 initial nodes).
+	return tags[0]
 }
 
 // selectArchitectureRRForFunction is used to determine the next tag to be considered
@@ -569,6 +614,7 @@ func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 
 	b.tagToArch[tag] = arch
 	b.rings[tag].Add(t)
+	b.wakeHolder.NotifyReady(tag)
 
 	return true
 }

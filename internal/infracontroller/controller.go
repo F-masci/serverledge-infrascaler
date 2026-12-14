@@ -214,26 +214,7 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		if c.remainingQuotaLocked() <= 0 {
 			return c.storeRejectedLocked(cmdCopy, "no remaining quota"), nil
 		}
-
-		// Reserve quota immediately by inserting the node in PROVISIONING state.
-		nodeName := c.nextNodeNameLocked()
-		c.nodes[nodeName] = &managedNode{
-			Ref:                NodeRef{NodeName: nodeName},
-			State:              NodeStateProvisioning,
-			ProvisionStartedAt: now,
-		}
-		c.lastTransitionAt = now
-		c.stateVersion++
-
-		res := &infrascalerv1.ScalingResult{
-			Command:  cmdCopy,
-			Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
-			NodeName: &nodeName,
-		}
-		c.commands[cmdCopy.CommandId] = res
-		c.wg.Add(1)
-		go c.runScaleOut(cmdCopy, nodeName)
-		return cloneResult(res), nil
+		return cloneResult(c.startScaleOutLocked(cmdCopy, now, true)), nil
 
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN:
 		if !c.cooldownReadyLocked(now) {
@@ -243,33 +224,101 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		if readyCount <= c.cfg.MinNodes {
 			return c.storeRejectedLocked(cmdCopy, "pool is already at min_nodes"), nil
 		}
-
 		candidate := c.selectScaleInCandidateLocked()
 		if candidate == nil {
 			return c.storeRejectedLocked(cmdCopy, "no eligible ready node for scale-in"), nil
 		}
-
-		// Transition node to DRAINING before spawning the worker so no concurrent command picks it again.
-		candidate.State = NodeStateDraining
-		candidate.DrainStartedAt = now
-		nodeRef := candidate.Ref
-		c.lastTransitionAt = now
-		c.stateVersion++
-
-		selectedName := nodeRef.NodeName
-		res := &infrascalerv1.ScalingResult{
-			Command:  cmdCopy,
-			Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
-			NodeName: &selectedName,
-		}
-		c.commands[cmdCopy.CommandId] = res
-		c.wg.Add(1)
-		go c.runScaleIn(cmdCopy, nodeRef)
-		return cloneResult(res), nil
+		return cloneResult(c.startScaleInLocked(cmdCopy, candidate, now)), nil
 
 	default:
 		return c.storeRejectedLocked(cmdCopy, fmt.Sprintf("unsupported scaling action: %v", cmdCopy.Action)), nil
 	}
+}
+
+// WakeRing handles a wake-on-demand request from the Load Balancer when a ring is at 0 nodes.
+// It reuses the standard scale-out provisioning workflow while bypassing scaler cooldown,
+// leaving lastTransitionAt untouched, and acting as a no-op if a node is already READY or PROVISIONING.
+func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequest) (*infrascalerv1.ScalingResult, error) {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if req != nil && req.RingId != "" && req.RingId != c.cfg.RingID {
+		reason := fmt.Sprintf("ring mismatch: got %q, controller manages %q", req.RingId, c.cfg.RingID)
+		return &infrascalerv1.ScalingResult{
+			Outcome: infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED,
+			Reason:  &reason,
+		}, nil
+	}
+
+	c.advanceMetersLocked(now)
+
+	readyCount, provCount, _ := c.countsLocked()
+	if readyCount > 0 || provCount > 0 {
+		completedAt := float64(now.UnixNano()) / 1e9
+		return &infrascalerv1.ScalingResult{
+			Outcome:      infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED,
+			CompletedAtS: &completedAt,
+		}, nil
+	}
+	if c.remainingQuotaLocked() <= 0 {
+		reason := "no remaining quota"
+		return &infrascalerv1.ScalingResult{
+			Outcome: infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED,
+			Reason:  &reason,
+		}, nil
+	}
+
+	cmd := &infrascalerv1.ScalingCommand{
+		CommandId: fmt.Sprintf("wake-%s-%d", c.cfg.RingID, now.UnixNano()),
+		RingId:    c.cfg.RingID,
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	}
+	return cloneResult(c.startScaleOutLocked(cmd, now, false)), nil
+}
+
+// startScaleOutLocked reserves quota for a new node in PROVISIONING state and launches runScaleOut.
+func (c *Controller) startScaleOutLocked(cmd *infrascalerv1.ScalingCommand, now time.Time, updateCooldown bool) *infrascalerv1.ScalingResult {
+	nodeName := c.nextNodeNameLocked()
+	c.nodes[nodeName] = &managedNode{
+		Ref:                NodeRef{NodeName: nodeName},
+		State:              NodeStateProvisioning,
+		ProvisionStartedAt: now,
+	}
+	if updateCooldown {
+		c.lastTransitionAt = now
+	}
+	c.stateVersion++
+
+	res := &infrascalerv1.ScalingResult{
+		Command:  cmd,
+		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
+		NodeName: &nodeName,
+	}
+	c.commands[cmd.CommandId] = res
+	c.wg.Add(1)
+	go c.runScaleOut(cmd, nodeName)
+	return res
+}
+
+// startScaleInLocked transitions candidate to DRAINING and launches runScaleIn.
+func (c *Controller) startScaleInLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time) *infrascalerv1.ScalingResult {
+	candidate.State = NodeStateDraining
+	candidate.DrainStartedAt = now
+	nodeRef := candidate.Ref
+	c.lastTransitionAt = now
+	c.stateVersion++
+
+	selectedName := nodeRef.NodeName
+	res := &infrascalerv1.ScalingResult{
+		Command:  cmd,
+		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
+		NodeName: &selectedName,
+	}
+	c.commands[cmd.CommandId] = res
+	c.wg.Add(1)
+	go c.runScaleIn(cmd, nodeRef)
+	return res
 }
 
 // GetCommandStatus returns the latest recorded ScalingResult for commandID, if known.

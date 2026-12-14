@@ -57,3 +57,12 @@ func (s *GRPCServer) GetCommandStatus(_ context.Context, req *infrascalerv1.GetC
 	}
 	return res, nil
 }
+
+// WakeRing handles the WakeRing RPC triggered by the Load Balancer on scale-to-zero wake-on-demand.
+func (s *GRPCServer) WakeRing(ctx context.Context, req *infrascalerv1.WakeRingRequest) (*infrascalerv1.ScalingResult, error) {
+	res, err := s.controller.WakeRing(ctx, req)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "wake ring failed: %v", err)
+	}
+	return res, nil
+}

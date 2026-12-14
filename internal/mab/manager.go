@@ -24,10 +24,16 @@ func InitBanditManager() {
 	}
 }
 
-// AddArmToAll once the system discover a new architecture, he has to add it to the available options
+// AddArmToAll once the system discovers a new architecture, it adds it to the available options.
 func (bm *BanditManager) AddArmToAll(arm string) {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
+
+	for _, existing := range bm.knownArms {
+		if existing == arm {
+			return
+		}
+	}
 
 	bm.knownArms = append(bm.knownArms, arm)
 	for _, bandit := range bm.bandits {

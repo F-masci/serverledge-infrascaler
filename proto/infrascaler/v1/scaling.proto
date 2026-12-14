@@ -100,10 +100,15 @@ message GetCommandStatusRequest {
   string command_id = 1;
 }
 
+message WakeRingRequest {
+  string ring_id = 1;
+}
+
 // InfraControllerService is exposed by each Go Infra Controller
-// and consumed by the Python Zone Controller.
+// and consumed by the Python Zone Controller (and LB for wake-on-demand).
 service InfraControllerService {
   rpc ObserveRing(ObserveRingRequest) returns (RingObservation);
   rpc ExecuteScalingCommand(ScalingCommand) returns (ScalingResult);
   rpc GetCommandStatus(GetCommandStatusRequest) returns (ScalingResult);
+  rpc WakeRing(WakeRingRequest) returns (ScalingResult);
 }

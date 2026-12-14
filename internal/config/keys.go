@@ -72,6 +72,9 @@ const LB_REFRESH_INTERVAL = "lb.refresh_interval"
 // LoadBalancer working mode (i.e.: "MAB" or "RoundRobin")
 const LB_MODE = "lb.mode"
 
+// Scale-to-zero request holding timeout in seconds (0 = disabled)
+const LB_HOLD_TIMEOUT_S = "lb.hold_timeout_s"
+
 // Select if the load balancer is architecture aware (useful for experiments)
 const Arch_AWARENESS = "lb.arch_awareness"
 

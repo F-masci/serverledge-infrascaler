@@ -54,14 +54,16 @@ func (loadBalancerRegistrationTarget) etcdKey(reg *NodeRegistration) string {
 
 // infraControllerRegistrationTarget registers a per-ring Infra Controller under __ic.
 type infraControllerRegistrationTarget struct {
-	grpcPort int
+	grpcPort     int
+	holdTimeoutS float64
 }
 
-// configure marks reg as an infra controller advertising its gRPC listen port.
+// configure marks reg as an infra controller advertising its gRPC listen port and optional hold timeout.
 func (t infraControllerRegistrationTarget) configure(reg *NodeRegistration) {
 	reg.APIPort = t.grpcPort
 	reg.UDPPort = 0
 	reg.IsInfraController = true
+	reg.HoldTimeoutS = t.holdTimeoutS
 }
 
 // etcdKey returns registry/<area>/__ic/<tag>/<key> for an infra controller.
@@ -74,10 +76,26 @@ func areaEtcdKey(area string) string {
 	return fmt.Sprintf("%s/%s/", registryBaseDirectory, area)
 }
 
-// isSystemComponentKey reports whether an etcd key belongs to a non-worker
-// control-plane component (__lb or __ic) that must be excluded from worker discovery.
-func isSystemComponentKey(baseDir, key string) bool {
+// isLoadBalancerKey reports whether an etcd key belongs to a load balancer registration under __lb.
+func isLoadBalancerKey(baseDir, key string) bool {
 	lbPrefix := path.Join(baseDir, registryLoadBalancerDirectory)
+	return strings.HasPrefix(key, lbPrefix)
+}
+
+// isInfraControllerKey reports whether an etcd key belongs to an infra controller registration under __ic.
+func isInfraControllerKey(baseDir, key string) bool {
 	icPrefix := path.Join(baseDir, registryInfraControllerDirectory)
-	return strings.HasPrefix(key, lbPrefix) || strings.HasPrefix(key, icPrefix)
+	return strings.HasPrefix(key, icPrefix)
+}
+
+// isSystemComponentKey reports whether an etcd key belongs to a non-worker
+// control-plane component that must be excluded from worker discovery.
+func isSystemComponentKey(baseDir, key string) bool {
+	isLb := isLoadBalancerKey(baseDir, key)
+	isIc := isInfraControllerKey(baseDir, key)
+	return isLb || isIc
+}
+
+func isWorkerNodeKey(baseDir, key string) bool {
+	return !isSystemComponentKey(baseDir, key)
 }
