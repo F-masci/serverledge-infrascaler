@@ -225,6 +225,10 @@ type RingObservation struct {
 	CanScaleIn  bool `protobuf:"varint,20,opt,name=can_scale_in,json=canScaleIn,proto3" json:"can_scale_in,omitempty"`
 	// Number of scaling operations currently in progress in this ring.
 	PendingOperations int32 `protobuf:"varint,21,opt,name=pending_operations,json=pendingOperations,proto3" json:"pending_operations,omitempty"`
+	// MAB-aware routing telemetry over the interval, in [0.0, 1.0].
+	MabSelectedShare  float64 `protobuf:"fixed64,22,opt,name=mab_selected_share,json=mabSelectedShare,proto3" json:"mab_selected_share,omitempty"`
+	MabFallbackRate   float64 `protobuf:"fixed64,23,opt,name=mab_fallback_rate,json=mabFallbackRate,proto3" json:"mab_fallback_rate,omitempty"`
+	MabFallbackInRate float64 `protobuf:"fixed64,24,opt,name=mab_fallback_in_rate,json=mabFallbackInRate,proto3" json:"mab_fallback_in_rate,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -402,6 +406,27 @@ func (x *RingObservation) GetCanScaleIn() bool {
 func (x *RingObservation) GetPendingOperations() int32 {
 	if x != nil {
 		return x.PendingOperations
+	}
+	return 0
+}
+
+func (x *RingObservation) GetMabSelectedShare() float64 {
+	if x != nil {
+		return x.MabSelectedShare
+	}
+	return 0
+}
+
+func (x *RingObservation) GetMabFallbackRate() float64 {
+	if x != nil {
+		return x.MabFallbackRate
+	}
+	return 0
+}
+
+func (x *RingObservation) GetMabFallbackInRate() float64 {
+	if x != nil {
+		return x.MabFallbackInRate
 	}
 	return 0
 }
@@ -673,7 +698,7 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x1cinfrascaler/v1/scaling.proto\x12\x0einfrascaler.v1\"T\n" +
 	"\x12ObserveRingRequest\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12%\n" +
-	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xf2\x06\n" +
+	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xfd\a\n" +
 	"\x0fRingObservation\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12\x1f\n" +
 	"\vtimestamp_s\x18\x02 \x01(\x01R\n" +
@@ -699,7 +724,10 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\rcan_scale_out\x18\x13 \x01(\bR\vcanScaleOut\x12 \n" +
 	"\fcan_scale_in\x18\x14 \x01(\bR\n" +
 	"canScaleIn\x12-\n" +
-	"\x12pending_operations\x18\x15 \x01(\x05R\x11pendingOperations\"\x88\x02\n" +
+	"\x12pending_operations\x18\x15 \x01(\x05R\x11pendingOperations\x12,\n" +
+	"\x12mab_selected_share\x18\x16 \x01(\x01R\x10mabSelectedShare\x12*\n" +
+	"\x11mab_fallback_rate\x18\x17 \x01(\x01R\x0fmabFallbackRate\x12/\n" +
+	"\x14mab_fallback_in_rate\x18\x18 \x01(\x01R\x11mabFallbackInRate\"\x88\x02\n" +
 	"\x0eScalingCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1f\n" +

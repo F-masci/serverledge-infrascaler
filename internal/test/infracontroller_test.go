@@ -820,3 +820,34 @@ func TestScaleToZeroWakeOnDemandAndTimeout(t *testing.T) {
 		t.Fatalf("expected HoldAndWake on arm64 to time out and return false")
 	}
 }
+
+func TestMABTelemetryRatesAndPerRingSnapshot(t *testing.T) {
+	tracker := lb.NewRingTelemetryTracker()
+	// 4 selections on arm: 2 executed on arm, 1 fallback to x86, 1 rejected ("")
+	tracker.RecordMABSelection("arm", "arm")
+	tracker.RecordMABSelection("arm", "arm")
+	tracker.RecordMABSelection("arm", "x86")
+	tracker.RecordMABSelection("arm", "")
+	// 1 selection on x86: executed on x86
+	tracker.RecordMABSelection("x86", "x86")
+
+	// Sequential per-ring snapshot+reset (as done by separate Infra Controllers within the same tick)
+	armSnap := tracker.SnapshotRing("arm", true)
+	x86Snap := tracker.SnapshotRing("x86", true)
+
+	// Total selections = 5 -> arm share = 4/5 = 0.8, x86 share = 1/5 = 0.2
+	if !almostEqual(armSnap.MABSelectedShare, 0.8, 1e-9) {
+		t.Fatalf("expected arm MABSelectedShare=0.8, got %f", armSnap.MABSelectedShare)
+	}
+	if !almostEqual(x86Snap.MABSelectedShare, 0.2, 1e-9) {
+		t.Fatalf("expected x86 MABSelectedShare=0.2, got %f", x86Snap.MABSelectedShare)
+	}
+	// arm fallbacks_out = 2 / 4 = 0.5; arm fallbacks_in = 0 / 2 = 0.0
+	if !almostEqual(armSnap.MABFallbackRate, 0.5, 1e-9) || !almostEqual(armSnap.MABFallbackInRate, 0.0, 1e-9) {
+		t.Fatalf("unexpected arm fallback rates: out=%f in=%f", armSnap.MABFallbackRate, armSnap.MABFallbackInRate)
+	}
+	// x86 fallbacks_out = 0 / 1 = 0.0; x86 fallbacks_in = 1 / 2 = 0.5
+	if !almostEqual(x86Snap.MABFallbackRate, 0.0, 1e-9) || !almostEqual(x86Snap.MABFallbackInRate, 0.5, 1e-9) {
+		t.Fatalf("unexpected x86 fallback rates: out=%f in=%f", x86Snap.MABFallbackRate, x86Snap.MABFallbackInRate)
+	}
+}

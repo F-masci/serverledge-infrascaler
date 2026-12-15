@@ -216,6 +216,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			if b.mode == MAB {
 				bandit := mab.GlobalBanditManager.GetBandit(funcName)
 				bandit.ResolveSelection(targetTag, "", ctx, nil, nil)
+				RingTelemetry.RecordMABSelection(targetTag, "")
 			}
 
 			RingTelemetry.RecordRejection(targetTag)
@@ -256,6 +257,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	if candidate == nil {
 		if b.mode == MAB {
 			mab.CancelDecision(reqID, mab.DecisionFailureReasonNoCandidateAfterFallback)
+			RingTelemetry.RecordMABSelection(targetTag, "")
 		}
 
 		RingTelemetry.RecordRejection(targetTag)
@@ -269,6 +271,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	if candidateTag == "" {
 		if b.mode == MAB {
 			mab.CancelDecision(reqID, "candidate_missing_machine_tag")
+			RingTelemetry.RecordMABSelection(targetTag, "")
 		}
 
 		log.Printf("[LB] Candidate '%s' has no machine tag for function '%s'\n", candidate.Name, funcName)
@@ -278,6 +281,7 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	}
 
 	if b.mode == MAB {
+		RingTelemetry.RecordMABSelection(targetTag, candidateTag)
 		if _, ok :=
 			mab.GlobalDecisionStorage.
 				SetExecutionPlan(

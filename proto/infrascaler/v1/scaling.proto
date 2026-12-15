@@ -72,6 +72,11 @@ message RingObservation {
 
   // Number of scaling operations currently in progress in this ring.
   int32 pending_operations = 21;
+
+  // MAB-aware routing telemetry over the interval, in [0.0, 1.0].
+  double mab_selected_share = 22;
+  double mab_fallback_rate = 23;
+  double mab_fallback_in_rate = 24;
 }
 
 // ScalingCommand is issued by the Zone Controller to an Infra Controller.

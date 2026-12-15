@@ -25,6 +25,9 @@ type RingTelemetrySnapshot struct {
 	IntervalResponseTimeS float64 `json:"interval_response_time_s"`
 	IntervalRejections    int64   `json:"interval_rejections"`
 	IntervalColdStartRate float64 `json:"interval_cold_start_rate"`
+	MABSelectedShare      float64 `json:"mab_selected_share"`
+	MABFallbackRate       float64 `json:"mab_fallback_rate"`
+	MABFallbackInRate     float64 `json:"mab_fallback_in_rate"`
 	WindowDurationS       float64 `json:"window_duration_s"`
 }
 
@@ -42,11 +45,17 @@ type RingRequestHandle struct {
 
 type ringTelemetryState struct {
 	windowStart           time.Time
+	lastResetAt           time.Time
 	recentArrivals        int64
 	intervalRejections    int64
 	intervalResponseTimeS float64
 	intervalInvocations   int64
 	intervalColdStarts    int64
+	mabSelections         int64
+	lastMABSelections     int64
+	mabFallbacksOut       int64
+	mabFallbacksIn        int64
+	mabExecuted           int64
 	inFlight              map[uint64]struct{}
 }
 
@@ -67,6 +76,14 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) 
 	if s.intervalInvocations > 0 {
 		coldStartRate = float64(s.intervalColdStarts) / float64(s.intervalInvocations)
 	}
+	mabFallbackRate := 0.0
+	if s.mabSelections > 0 {
+		mabFallbackRate = float64(s.mabFallbacksOut) / float64(s.mabSelections)
+	}
+	mabFallbackInRate := 0.0
+	if s.mabExecuted > 0 {
+		mabFallbackInRate = float64(s.mabFallbacksIn) / float64(s.mabExecuted)
+	}
 
 	snap := RingTelemetrySnapshot{
 		RingID:                ringID,
@@ -75,17 +92,25 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) 
 		IntervalResponseTimeS: s.intervalResponseTimeS,
 		IntervalRejections:    s.intervalRejections,
 		IntervalColdStartRate: coldStartRate,
+		MABFallbackRate:       mabFallbackRate,
+		MABFallbackInRate:     mabFallbackInRate,
 		WindowDurationS:       windowDurationS,
 	}
 
 	if reset {
 		// Reset interval accumulators for the next control window while keeping
 		// still-pending requests intact in s.inFlight.
+		s.lastMABSelections = s.mabSelections
+		s.lastResetAt = now
 		s.recentArrivals = 0
 		s.intervalRejections = 0
 		s.intervalResponseTimeS = 0
 		s.intervalInvocations = 0
 		s.intervalColdStarts = 0
+		s.mabSelections = 0
+		s.mabFallbacksOut = 0
+		s.mabFallbacksIn = 0
+		s.mabExecuted = 0
 		s.windowStart = now
 	}
 
@@ -204,6 +229,52 @@ func (t *RingTelemetryTracker) RecordRejection(ringID string) {
 	state.intervalRejections++
 }
 
+// RecordMABSelection records a primary MAB selection on selectedRing and its routing outcome.
+func (t *RingTelemetryTracker) RecordMABSelection(selectedRing, executedRing string) {
+	if selectedRing == "" {
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := time.Now()
+	selected := t.getOrCreateLocked(selectedRing, now)
+	selected.mabSelections++
+
+	if executedRing == "" {
+		selected.mabFallbacksOut++
+		return
+	}
+
+	// If the executed ring is different from the selected ring, count it as a fallback.
+	if executedRing != selectedRing {
+		selected.mabFallbacksOut++
+		executed := t.getOrCreateLocked(executedRing, now)
+		executed.mabFallbacksIn++
+		executed.mabExecuted++
+		return
+	}
+
+	selected.mabExecuted++
+}
+
+func (t *RingTelemetryTracker) mabSelectedShareLocked(ringID string, selections int64, now time.Time) float64 {
+	var total int64
+	for id, other := range t.rings {
+		if id == ringID || other.mabSelections > 0 {
+			total += other.mabSelections
+		} else if !other.lastResetAt.IsZero() && now.Sub(other.lastResetAt) < time.Second {
+			// Sibling ring was just reset in the same ZoneController observation tick.
+			total += other.lastMABSelections
+		}
+	}
+	if total <= 0 {
+		return 0.0
+	}
+	return float64(selections) / float64(total)
+}
+
 // SnapshotRing returns the current telemetry snapshot for ringID.
 // If reset is true, interval accumulators are cleared for the next window.
 func (t *RingTelemetryTracker) SnapshotRing(ringID string, reset bool) RingTelemetrySnapshot {
@@ -215,7 +286,10 @@ func (t *RingTelemetryTracker) SnapshotRing(ringID string, reset bool) RingTelem
 	if !ok {
 		return RingTelemetrySnapshot{RingID: ringID}
 	}
-	return state.snapshot(ringID, now, reset)
+	share := t.mabSelectedShareLocked(ringID, state.mabSelections, now)
+	snap := state.snapshot(ringID, now, reset)
+	snap.MABSelectedShare = share
+	return snap
 }
 
 // SnapshotAll returns telemetry snapshots for all tracked rings at a common timestamp.
@@ -224,9 +298,18 @@ func (t *RingTelemetryTracker) SnapshotAll(reset bool) ZoneTelemetrySnapshot {
 	defer t.mu.Unlock()
 
 	now := time.Now()
+	var totalSelections int64
+	for _, state := range t.rings {
+		totalSelections += state.mabSelections
+	}
 	rings := make(map[string]RingTelemetrySnapshot, len(t.rings))
 	for ringID, state := range t.rings {
-		rings[ringID] = state.snapshot(ringID, now, reset)
+		selections := state.mabSelections
+		snap := state.snapshot(ringID, now, reset)
+		if totalSelections > 0 {
+			snap.MABSelectedShare = float64(selections) / float64(totalSelections)
+		}
+		rings[ringID] = snap
 	}
 	return ZoneTelemetrySnapshot{
 		TimestampS: float64(now.UnixNano()) / 1e9,
