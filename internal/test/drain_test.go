@@ -173,6 +173,23 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 	if !finalDrain.Draining || finalDrain.InFlightRequests != 0 || !finalDrain.Drained {
 		t.Fatalf("expected drained state after last request finished, got %+v", finalDrain)
 	}
+
+	// POST /resume must clear draining state so the worker accepts new requests again (STANDBY resume flow).
+	resumeReq := httptest.NewRequest(http.MethodPost, "/resume", nil)
+	resumeRec := httptest.NewRecorder()
+	if err := api.ResumeNode(e.NewContext(resumeReq, resumeRec)); err != nil {
+		t.Fatalf("ResumeNode returned error: %v", err)
+	}
+	if resumeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from POST /resume, got %d: %s", resumeRec.Code, resumeRec.Body.String())
+	}
+	if node.IsDraining() {
+		t.Fatal("expected node.IsDraining() to be false after POST /resume")
+	}
+	if !node.TryAcquireRequest() {
+		t.Fatal("expected new request to be admitted after POST /resume")
+	}
+	node.ReleaseRequest()
 }
 
 func TestWatchAreaNodesNotifiesOnWorkerChangesAndIgnoresLB(t *testing.T) {

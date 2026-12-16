@@ -1075,3 +1075,74 @@ func TestInfraControllerStandbySuspendResumeAndUnsupportedProvider(t *testing.T)
 		t.Fatalf("expected ready=0 standby=0 after standby timeout, got ready=%d standby=%d", obsTTL.ReadyNodes, obsTTL.StandbyNodes)
 	}
 }
+
+func TestInfraControllerWakeRingRPC(t *testing.T) {
+	area := fmt.Sprintf("IC-WAKE-%d", time.Now().UnixNano())
+	var provisioned atomic.Int32
+	fp := &fakeNodeProvider{
+		onProvision: func(spec provider.ProvisionSpec) (provider.NodeRef, error) {
+			provisioned.Add(1)
+			publishTestPeer(t, area, spec.NodeName, "amd64", "amd64", "127.0.0.1:19201", 0)
+			return provider.NodeRef{NodeName: spec.NodeName, ProviderID: "wake-" + spec.NodeName}, nil
+		},
+	}
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          2,
+		Cooldown:          10 * time.Second,
+		BootTimeout:       2 * time.Second,
+		DrainPollInterval: 20 * time.Millisecond,
+	}, fp)
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	// 1. Mismatched ring ID must be rejected.
+	wrongRes, err := client.WakeRing(context.Background(), &infrascalerv1.WakeRingRequest{RingId: "arm64"})
+	if err != nil {
+		t.Fatalf("WakeRing(wrong) returned RPC error: %v", err)
+	}
+	if wrongRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED for mismatched ring, got %v", wrongRes.Outcome)
+	}
+
+	// 2. WakeRing on a 0-node ring starts provisioning and brings ReadyNodes to 1.
+	wakeRes, err := client.WakeRing(context.Background(), &infrascalerv1.WakeRingRequest{RingId: "amd64"})
+	if err != nil {
+		t.Fatalf("WakeRing(amd64) returned error: %v", err)
+	}
+	if wakeRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED on cold WakeRing, got %v (%s)", wakeRes.Outcome, wakeRes.GetReason())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64"})
+		if err == nil && obs.ReadyNodes == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64"})
+	if err != nil || obs.ReadyNodes != 1 {
+		t.Fatalf("expected ReadyNodes=1 after WakeRing, got ready=%d err=%v", obs.GetReadyNodes(), err)
+	}
+
+	// 3. Subsequent WakeRing when ring already has ready nodes must be a no-op (COMPLETED, no extra provision).
+	noopRes, err := client.WakeRing(context.Background(), &infrascalerv1.WakeRingRequest{RingId: "amd64"})
+	if err != nil {
+		t.Fatalf("second WakeRing returned error: %v", err)
+	}
+	if noopRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED {
+		t.Fatalf("expected COMPLETED no-op when ring already has ready nodes, got %v", noopRes.Outcome)
+	}
+	if got := provisioned.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 provisioned node, got %d", got)
+	}
+}
