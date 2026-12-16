@@ -29,7 +29,7 @@ func TestNearestNeighborsContainOnlyRegisteredNodes(t *testing.T) {
 		coordinateConfig.Dimensionality = 3
 		coordinate := vivaldi.NewCoordinate(coordinateConfig)
 		coordinate.Vec[0] = float64(1 + index*9)
-		payload, err := json.Marshal(registration.StatusInformation{Coordinates: *coordinate, TotalCPU: 2, TotalMemory: 1024, AvailableMemory: 1024})
+		payload, err := json.Marshal(registration.StatusInformation{Coordinates: *coordinate, TotalCPU: 2, TotalMemory: 1024, AvailableMemory: 1024, AcceptsOffload: true})
 		if err != nil {
 			t.Fatal(err)
 		}
