@@ -6,36 +6,42 @@ import (
 	"time"
 )
 
-// HourlyMeter is a per-node model-based Meter that charges a flat hourly rate
-// across all occupied lifecycle phases (READY, PROVISIONING, DRAINING).
+// HourlyMeter is a per-node model-based Meter that charges flat hourly rates
+// across active lifecycle phases (READY, PROVISIONING, DRAINING) and an optional
+// dedicated rate while suspended in STANDBY.
 type HourlyMeter struct {
-	CostPerNodeHour float64
+	Profile Profile
 
 	mu           sync.Mutex
 	lastSampleAt time.Time
 	intervalCost float64
 }
 
-// NewHourlyMeter builds a per-node HourlyMeter with the given hourly rate.
-func NewHourlyMeter(costPerNodeHour float64) *HourlyMeter {
-	return &HourlyMeter{CostPerNodeHour: costPerNodeHour}
+// NewHourlyMeter builds a per-node HourlyMeter with the given cost profile.
+func NewHourlyMeter(profile Profile) *HourlyMeter {
+	return &HourlyMeter{Profile: profile}
 }
 
-// HourlyFactory returns a Factory creating independent HourlyMeter instances with costPerNodeHour.
-func HourlyFactory(costPerNodeHour float64) Factory {
+// HourlyFactory returns a Factory creating independent HourlyMeter instances with profile.
+func HourlyFactory(profile Profile) Factory {
 	return func() Meter {
-		return NewHourlyMeter(costPerNodeHour)
+		return NewHourlyMeter(profile)
 	}
 }
 
 // NodeCostPerHour returns the hourly monetary cost for the node sample.
 func (m *HourlyMeter) NodeCostPerHour(sample NodeSample) float64 {
-	if m.CostPerNodeHour <= 0 {
-		return 0
-	}
 	switch sample.State {
 	case NodeStateReady, NodeStateProvisioning, NodeStateDraining:
-		return m.CostPerNodeHour
+		if m.Profile.CostPerNodeHour <= 0 {
+			return 0
+		}
+		return m.Profile.CostPerNodeHour
+	case NodeStateStandby:
+		if m.Profile.StandbyCostPerNodeHour <= 0 {
+			return 0
+		}
+		return m.Profile.StandbyCostPerNodeHour
 	default:
 		return 0
 	}

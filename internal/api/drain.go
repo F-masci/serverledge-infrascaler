@@ -124,6 +124,29 @@ func GetDrainStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, resp)
 }
 
+// ResumeNode handles POST /resume.
+// It exits draining mode and re-registers the node in etcd so a container
+// resumed from STANDBY immediately rejoins its ring.
+func ResumeNode(c echo.Context) error {
+	node.StopDrain()
+
+	if !registration.IsRegistered() {
+		if err := registration.RegisterNode(); err != nil {
+			log.Printf("[Resume] Failed to re-register node in etcd: %v", err)
+			return c.String(http.StatusInternalServerError, "failed to re-register node in etcd")
+		}
+	}
+
+	resp := DrainResponse{
+		Draining:         node.IsDraining(),
+		Deregistered:     !registration.IsRegistered(),
+		InFlightRequests: node.InFlightRequests(),
+		Drained:          false,
+	}
+
+	return c.JSON(http.StatusOK, resp)
+}
+
 // GracefulShutdown performs an ordered node shutdown:
 // 1. Enter draining mode (reject new invocations)
 // 2. Deregister from etcd so the LB and peers stop routing to this node

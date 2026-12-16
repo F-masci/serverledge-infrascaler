@@ -22,7 +22,7 @@ type Tracker struct {
 // If defaultFactory is nil, it defaults to a zero-cost HourlyFactory.
 func NewTracker(defaultFactory Factory) *Tracker {
 	if defaultFactory == nil {
-		defaultFactory = HourlyFactory(0)
+		defaultFactory = HourlyFactory(Profile{})
 	}
 	return &Tracker{
 		defaultFactory: defaultFactory,

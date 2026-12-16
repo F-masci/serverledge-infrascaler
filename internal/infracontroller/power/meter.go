@@ -13,6 +13,7 @@ const (
 	NodeStateProvisioning NodeState = "provisioning"
 	NodeStateReady        NodeState = "ready"
 	NodeStateDraining     NodeState = "draining"
+	NodeStateStandby      NodeState = "standby"
 )
 
 // NodeSample is a point-in-time observation of a single node passed to its Meter.
@@ -30,10 +31,11 @@ type NodeSample struct {
 
 // Profile holds the parameters of the linear power model for a node or ring.
 type Profile struct {
-	IdleWatts  float64
-	BusyWatts  float64
-	BootWatts  float64
-	DrainWatts float64
+	IdleWatts    float64
+	BusyWatts    float64
+	BootWatts    float64
+	DrainWatts   float64
+	StandbyWatts float64
 }
 
 // Meter owns electrical energy accounting for a SINGLE node.

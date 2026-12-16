@@ -42,6 +42,8 @@ func (m *LinearMeter) NodePowerWatts(sample NodeSample) float64 {
 		return m.Profile.BootWatts
 	case NodeStateDraining:
 		return m.Profile.DrainWatts
+	case NodeStateStandby:
+		return m.Profile.StandbyWatts
 	default:
 		return 0
 	}

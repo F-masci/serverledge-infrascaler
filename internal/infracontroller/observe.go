@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -104,7 +105,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	var cpuSum, memSum float64
-	readyCount, provisioningCount, drainingCount := 0, 0, 0
+	readyCount, provisioningCount, drainingCount, standbyCount := 0, 0, 0, 0
 	for _, n := range c.nodes {
 		switch n.State {
 		case NodeStateReady:
@@ -115,6 +116,8 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 			provisioningCount++
 		case NodeStateDraining:
 			drainingCount++
+		case NodeStateStandby:
+			standbyCount++
 		}
 	}
 
@@ -126,6 +129,8 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	remainingQuota := c.remainingQuotaLocked()
+	canScaleOut := c.canScaleOutLocked()
+	canScaleIn := c.canScaleInLocked()
 	cooldownReady := c.cooldownReadyLocked(now)
 	stateVersion := c.stateVersion
 	c.mu.Unlock()
@@ -160,23 +165,24 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		ReadyNodes:             int32(readyCount),
 		ProvisioningNodes:      int32(provisioningCount),
 		DrainingNodes:          int32(drainingCount),
+		StandbyNodes:           int32(standbyCount),
 		RemainingQuota:         int32(remainingQuota),
 		MinNodes:               int32(c.cfg.MinNodes),
 		MaxNodes:               int32(c.cfg.MaxNodes),
 		IntervalEnergyKwh:      energyKWh,
 		IntervalAllocationCost: allocCost,
-		CanScaleOut:            remainingQuota > 0 && cooldownReady,
-		CanScaleIn:             readyCount > c.cfg.MinNodes && cooldownReady,
+		CanScaleOut:            canScaleOut && cooldownReady,
+		CanScaleIn:             canScaleIn && cooldownReady,
 		PendingOperations:      int32(provisioningCount + drainingCount),
 	}, nil
 }
 
 // snapshotReadyTargets returns a copy of NodeRefs for all nodes currently in READY state.
-func (c *Controller) snapshotReadyTargets() []NodeRef {
+func (c *Controller) snapshotReadyTargets() []provider.NodeRef {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	targets := make([]NodeRef, 0, len(c.nodes))
+	targets := make([]provider.NodeRef, 0, len(c.nodes))
 	for _, n := range c.nodes {
 		if n.State == NodeStateReady {
 			targets = append(targets, n.Ref)

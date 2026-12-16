@@ -20,6 +20,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -31,14 +32,14 @@ import (
 // fakeNodeProvider is an in-memory NodeProvider recording provision and terminate calls.
 type fakeNodeProvider struct {
 	mu          sync.Mutex
-	provisioned []infracontroller.ProvisionSpec
-	terminated  []infracontroller.NodeRef
-	onProvision func(spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error)
-	onTerminate func(ref infracontroller.NodeRef) error
+	provisioned []provider.ProvisionSpec
+	terminated  []provider.NodeRef
+	onProvision func(spec provider.ProvisionSpec) (provider.NodeRef, error)
+	onTerminate func(ref provider.NodeRef) error
 }
 
 // ProvisionNode records the request and delegates to onProvision if configured.
-func (p *fakeNodeProvider) ProvisionNode(_ context.Context, spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
+func (p *fakeNodeProvider) ProvisionNode(_ context.Context, spec provider.ProvisionSpec) (provider.NodeRef, error) {
 	p.mu.Lock()
 	p.provisioned = append(p.provisioned, spec)
 	fn := p.onProvision
@@ -47,11 +48,11 @@ func (p *fakeNodeProvider) ProvisionNode(_ context.Context, spec infracontroller
 	if fn != nil {
 		return fn(spec)
 	}
-	return infracontroller.NodeRef{NodeName: spec.NodeName, ProviderID: "prov-" + spec.NodeName}, nil
+	return provider.NodeRef{NodeName: spec.NodeName, ProviderID: "prov-" + spec.NodeName}, nil
 }
 
 // TerminateNode records the termination call and delegates to onTerminate if configured.
-func (p *fakeNodeProvider) TerminateNode(_ context.Context, ref infracontroller.NodeRef) error {
+func (p *fakeNodeProvider) TerminateNode(_ context.Context, ref provider.NodeRef) error {
 	p.mu.Lock()
 	p.terminated = append(p.terminated, ref)
 	fn := p.onTerminate
@@ -142,12 +143,12 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 
 	releaseBoot := make(chan struct{})
 	prov := &fakeNodeProvider{
-		onProvision: func(spec infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
+		onProvision: func(spec provider.ProvisionSpec) (provider.NodeRef, error) {
 			go func() {
 				<-releaseBoot
 				publishTestPeer(t, spec.Area, spec.NodeName, spec.RingID, spec.Arch, "127.0.0.1:19002", 0)
 			}()
-			return infracontroller.NodeRef{NodeName: spec.NodeName, ProviderID: "ctr-" + spec.NodeName}, nil
+			return provider.NodeRef{NodeName: spec.NodeName, ProviderID: "ctr-" + spec.NodeName}, nil
 		},
 	}
 
@@ -325,7 +326,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 	nodeBKey := publishTestPeer(t, area, "node-b", "amd64", "amd64", strings.TrimPrefix(nodeB.URL, "http://"), 0)
 
 	prov := &fakeNodeProvider{
-		onTerminate: func(ref infracontroller.NodeRef) error {
+		onTerminate: func(ref provider.NodeRef) error {
 			if ref.NodeName == "node-b" {
 				deleteEtcdTestKey(nodeBKey)
 			}
@@ -348,7 +349,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 			BootWatts:  50,
 			DrainWatts: 25,
 		})),
-		CostTracker: cost.NewTracker(cost.HourlyFactory(0.1)),
+		CostTracker: cost.NewTracker(cost.HourlyFactory(cost.Profile{CostPerNodeHour: 0.1})),
 	}, prov)
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
@@ -435,8 +436,8 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 func TestInfraControllerHoldDeadlineMismatchAndFailureRecovery(t *testing.T) {
 	area := fmt.Sprintf("IC-FAIL-%d", time.Now().UnixNano())
 	prov := &fakeNodeProvider{
-		onProvision: func(_ infracontroller.ProvisionSpec) (infracontroller.NodeRef, error) {
-			return infracontroller.NodeRef{}, errors.New("datacenter out of capacity")
+		onProvision: func(_ provider.ProvisionSpec) (provider.NodeRef, error) {
+			return provider.NodeRef{}, errors.New("datacenter out of capacity")
 		},
 	}
 
@@ -566,7 +567,7 @@ func TestPowerMeterLinearAndCustom(t *testing.T) {
 		t.Fatalf("expected 25W while draining, got %f", got)
 	}
 
-	hourly := cost.NewHourlyMeter(3.6)
+	hourly := cost.NewHourlyMeter(cost.Profile{CostPerNodeHour: 3.6})
 	if got := hourly.NodeCostPerHour(cost.NodeSample{State: cost.NodeStateReady}); !almostEqual(got, 3.6, 1e-9) {
 		t.Fatalf("expected 3.6/h from HourlyMeter, got %f", got)
 	}
@@ -576,20 +577,24 @@ func TestPowerMeterLinearAndCustom(t *testing.T) {
 	publishTestPeer(t, area, "node-pm-1", "amd64", "amd64", "127.0.0.1:19999", 0)
 	customPower := &fixedIntervalPowerMeter{energyKWh: 0.0123}
 	customCost := &fixedIntervalCostMeter{cost: 0.456}
+	pt := power.NewTracker(nil)
+	pt.SetNodeMeter("node-pm-1", customPower)
+	ct := cost.NewTracker(nil)
+	ct.SetNodeMeter("node-pm-1", customCost)
+
 	ctrl, err := infracontroller.NewController(infracontroller.Config{
-		Area:     area,
-		RingID:   "amd64",
-		Arch:     "amd64",
-		MinNodes: 1,
-		MaxNodes: 2,
+		Area:         area,
+		RingID:       "amd64",
+		Arch:         "amd64",
+		MinNodes:     1,
+		MaxNodes:     2,
+		PowerTracker: pt,
+		CostTracker:  ct,
 	}, &fakeNodeProvider{})
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
 	}
 	defer ctrl.Close()
-
-	ctrl.PowerTracker().SetNodeMeter("node-pm-1", customPower)
-	ctrl.CostTracker().SetNodeMeter("node-pm-1", customCost)
 
 	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
 		t.Fatalf("SyncInitialNodes failed: %v", err)
@@ -632,8 +637,8 @@ func TestPerNodePowerAndCostMeters(t *testing.T) {
 
 	// Per-ring cost.Tracker: node-a has an explicit override (7.2/h), node-b uses ring default (3.6/h).
 	// Over 10s: (0.002 + 0.001) * 10 = 0.03.
-	ct := cost.NewTracker(cost.HourlyFactory(3.6))
-	ct.SetNodeMeter("node-a", cost.NewHourlyMeter(7.2))
+	ct := cost.NewTracker(cost.HourlyFactory(cost.Profile{CostPerNodeHour: 3.6}))
+	ct.SetNodeMeter("node-a", cost.NewHourlyMeter(cost.Profile{CostPerNodeHour: 7.2}))
 
 	costSamples := []cost.NodeSample{
 		{NodeName: "node-a", RingID: "ring-x86", State: cost.NodeStateReady},
@@ -849,5 +854,224 @@ func TestMABTelemetryRatesAndPerRingSnapshot(t *testing.T) {
 	// x86 fallbacks_out = 0 / 1 = 0.0; x86 fallbacks_in = 1 / 2 = 0.5
 	if !almostEqual(x86Snap.MABFallbackRate, 0.0, 1e-9) || !almostEqual(x86Snap.MABFallbackInRate, 0.5, 1e-9) {
 		t.Fatalf("unexpected x86 fallback rates: out=%f in=%f", x86Snap.MABFallbackRate, x86Snap.MABFallbackInRate)
+	}
+}
+
+type fakeStandbyProvider struct {
+	fakeNodeProvider
+	suspended atomic.Int32
+	resumed   atomic.Int32
+	onResume  func(ref provider.NodeRef)
+}
+
+func (p *fakeStandbyProvider) SuspendNode(_ context.Context, _ provider.NodeRef) error {
+	p.suspended.Add(1)
+	return nil
+}
+
+func (p *fakeStandbyProvider) ResumeNode(_ context.Context, ref provider.NodeRef) error {
+	p.resumed.Add(1)
+	if p.onResume != nil {
+		p.onResume(ref)
+	}
+	return nil
+}
+
+func TestInfraControllerStandbySuspendResumeAndUnsupportedProvider(t *testing.T) {
+	// 1. Provider without StandbyNodeProvider: StandbyEnabled=true gracefully falls back to TerminateNode.
+	area := fmt.Sprintf("IC-STANDBY-%d", time.Now().UnixNano())
+	publishTestPeer(t, area, "node-plain-1", "amd64", "amd64", "127.0.0.1:19101", 0)
+	noStandby := &fakeNodeProvider{}
+	ctrlPlain, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          2,
+		StandbyEnabled:    true,
+		MaxStandbyNodes:   1,
+		DrainTimeout:      time.Second,
+		DrainPollInterval: 20 * time.Millisecond,
+	}, noStandby)
+	if err != nil {
+		t.Fatalf("NewController(noStandby) failed: %v", err)
+	}
+	t.Cleanup(ctrlPlain.Close)
+	if err := ctrlPlain.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+	clientPlain := startTestInfraGRPCServer(t, ctrlPlain)
+	if _, err := clientPlain.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "plain-in-1",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	}); err != nil {
+		t.Fatalf("ExecuteScalingCommand failed: %v", err)
+	}
+	waitForInfraCommandOutcome(t, clientPlain, "plain-in-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+	if len(noStandby.TerminatedNames()) != 1 {
+		t.Fatalf("expected provider without StandbyNodeProvider to terminate node, got terminated=%d", len(noStandby.TerminatedNames()))
+	}
+
+	// 2. Provider with StandbyNodeProvider: SCALE_IN suspends up to MaxStandbyNodes=1, next SCALE_IN terminates,
+	//    and SCALE_OUT resumes from STANDBY instead of cold-provisioning.
+	area2 := fmt.Sprintf("IC-STANDBY2-%d", time.Now().UnixNano())
+	publishTestPeer(t, area2, "node-sb-1", "amd64", "amd64", "127.0.0.1:19102", 0)
+	publishTestPeer(t, area2, "node-sb-2", "amd64", "amd64", "127.0.0.1:19103", 0)
+
+	sp := &fakeStandbyProvider{
+		fakeNodeProvider: fakeNodeProvider{
+			onTerminate: func(ref provider.NodeRef) error {
+				deleteEtcdTestKey(fmt.Sprintf("registry/%s/amd64/%s", area2, ref.NodeName))
+				return nil
+			},
+		},
+		onResume: func(ref provider.NodeRef) {
+			publishTestPeer(t, area2, ref.NodeName, "amd64", "amd64", "127.0.0.1:19102", 0)
+		},
+	}
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area2,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          2,
+		StandbyEnabled:    true,
+		MaxStandbyNodes:   1,
+		BootTimeout:       2 * time.Second,
+		DrainTimeout:      time.Second,
+		DrainPollInterval: 20 * time.Millisecond,
+		PowerTracker: power.NewTracker(power.LinearFactory(power.Profile{
+			IdleWatts:    20,
+			BusyWatts:    60,
+			StandbyWatts: 2,
+		})),
+		CostTracker: cost.NewTracker(cost.HourlyFactory(cost.Profile{
+			CostPerNodeHour:        1.0,
+			StandbyCostPerNodeHour: 0.2,
+		})),
+	}, sp)
+	if err != nil {
+		t.Fatalf("NewController(standby) failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	// First scale-in: should SUSPEND node-sb-1 into STANDBY.
+	if _, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "sb-in-1",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	}); err != nil {
+		t.Fatalf("ExecuteScalingCommand(sb-in-1) failed: %v", err)
+	}
+	waitForInfraCommandOutcome(t, client, "sb-in-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+	if sp.suspended.Load() != 1 || len(sp.TerminatedNames()) != 0 {
+		t.Fatalf("expected 1 suspend and 0 terminate, got suspended=%d terminated=%d", sp.suspended.Load(), len(sp.TerminatedNames()))
+	}
+
+	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: false})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obs.ReadyNodes != 1 || obs.StandbyNodes != 1 || !obs.CanScaleOut {
+		t.Fatalf("expected ready=1 standby=1 can_scale_out=true, got ready=%d standby=%d can_out=%v",
+			obs.ReadyNodes, obs.StandbyNodes, obs.CanScaleOut)
+	}
+
+	// Second scale-in: already at MaxStandbyNodes=1 -> should TERMINATE node-sb-2.
+	if _, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "sb-in-2",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	}); err != nil {
+		t.Fatalf("ExecuteScalingCommand(sb-in-2) failed: %v", err)
+	}
+	waitForInfraCommandOutcome(t, client, "sb-in-2", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+	if sp.suspended.Load() != 1 || len(sp.TerminatedNames()) != 1 {
+		t.Fatalf("expected 1 suspend and 1 terminate after max_standby_nodes reached, got suspended=%d terminated=%d",
+			sp.suspended.Load(), len(sp.TerminatedNames()))
+	}
+
+	// Scale-out: should RESUME node-sb-1 from STANDBY instead of calling ProvisionNode.
+	if _, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "sb-out-1",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+	}); err != nil {
+		t.Fatalf("ExecuteScalingCommand(sb-out-1) failed: %v", err)
+	}
+	waitForInfraCommandOutcome(t, client, "sb-out-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+	if sp.resumed.Load() != 1 || sp.ProvisionCount() != 0 {
+		t.Fatalf("expected 1 resume and 0 cold provisions, got resumed=%d provisioned=%d",
+			sp.resumed.Load(), sp.ProvisionCount())
+	}
+	obs2, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: false})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obs2.StandbyNodes != 0 || obs2.ReadyNodes != 1 {
+		t.Fatalf("expected ready=1 standby=0 after resume, got ready=%d standby=%d", obs2.ReadyNodes, obs2.StandbyNodes)
+	}
+
+	// 3. Standby timeout: a node left in STANDBY past StandbyTimeout is automatically terminated.
+	area3 := fmt.Sprintf("IC-STANDBY3-%d", time.Now().UnixNano())
+	publishTestPeer(t, area3, "node-ttl-1", "amd64", "amd64", "127.0.0.1:19104", 0)
+	spTTL := &fakeStandbyProvider{
+		fakeNodeProvider: fakeNodeProvider{
+			onTerminate: func(ref provider.NodeRef) error {
+				deleteEtcdTestKey(fmt.Sprintf("registry/%s/amd64/%s", area3, ref.NodeName))
+				return nil
+			},
+		},
+	}
+	ctrlTTL, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area3,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          2,
+		StandbyEnabled:    true,
+		MaxStandbyNodes:   1,
+		StandbyTimeout:    80 * time.Millisecond,
+		DrainTimeout:      time.Second,
+		DrainPollInterval: 15 * time.Millisecond,
+	}, spTTL)
+	if err != nil {
+		t.Fatalf("NewController(standby TTL) failed: %v", err)
+	}
+	t.Cleanup(ctrlTTL.Close)
+	if err := ctrlTTL.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+	clientTTL := startTestInfraGRPCServer(t, ctrlTTL)
+	if _, err := clientTTL.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "ttl-in-1",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+	}); err != nil {
+		t.Fatalf("ExecuteScalingCommand(ttl-in-1) failed: %v", err)
+	}
+	waitForInfraCommandOutcome(t, clientTTL, "ttl-in-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(spTTL.TerminatedNames()) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(spTTL.TerminatedNames()) != 1 {
+		t.Fatalf("expected standby node to be terminated after StandbyTimeout, got terminated=%d", len(spTTL.TerminatedNames()))
+	}
+	obsTTL, err := clientTTL.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: false})
+	if err != nil {
+		t.Fatalf("ObserveRing(TTL) failed: %v", err)
+	}
+	if obsTTL.StandbyNodes != 0 || obsTTL.ReadyNodes != 0 {
+		t.Fatalf("expected ready=0 standby=0 after standby timeout, got ready=%d standby=%d", obsTTL.ReadyNodes, obsTTL.StandbyNodes)
 	}
 }

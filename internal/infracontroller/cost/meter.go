@@ -12,6 +12,7 @@ const (
 	NodeStateProvisioning NodeState = "provisioning"
 	NodeStateReady        NodeState = "ready"
 	NodeStateDraining     NodeState = "draining"
+	NodeStateStandby      NodeState = "standby"
 )
 
 // NodeSample is a point-in-time observation of a single node passed to its Meter.
@@ -22,6 +23,12 @@ type NodeSample struct {
 	RingID     string
 	ProviderID string
 	State      NodeState
+}
+
+// Profile holds the hourly monetary cost rates for a node or ring.
+type Profile struct {
+	CostPerNodeHour        float64
+	StandbyCostPerNodeHour float64
 }
 
 // Meter owns infrastructural monetary cost accounting for a SINGLE node.

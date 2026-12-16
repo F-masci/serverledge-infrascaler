@@ -58,25 +58,26 @@ message RingObservation {
   int32 ready_nodes = 11;
   int32 provisioning_nodes = 12;
   int32 draining_nodes = 13;
-  int32 remaining_quota = 14; // Remaining quota of nodes that can be provisioned in this ring.
-  int32 min_nodes = 15;
-  int32 max_nodes = 16;
+  int32 standby_nodes = 14; // Suspended (STANDBY / PAUSED) nodes held ready for fast resume.
+  int32 remaining_quota = 15; // Remaining quota of nodes that can be provisioned in this ring.
+  int32 min_nodes = 16;
+  int32 max_nodes = 17;
 
   // Infrastructure cost over the interval.
-  double interval_energy_kwh = 17;
-  double interval_allocation_cost = 18;
+  double interval_energy_kwh = 18;
+  double interval_allocation_cost = 19;
 
   // Action admissibility flags for masking.
-  bool can_scale_out = 19;
-  bool can_scale_in = 20;
+  bool can_scale_out = 20;
+  bool can_scale_in = 21;
 
   // Number of scaling operations currently in progress in this ring.
-  int32 pending_operations = 21;
+  int32 pending_operations = 22;
 
   // MAB-aware routing telemetry over the interval, in [0.0, 1.0].
-  double mab_selected_share = 22;
-  double mab_fallback_rate = 23;
-  double mab_fallback_in_rate = 24;
+  double mab_selected_share = 23;
+  double mab_fallback_rate = 24;
+  double mab_fallback_in_rate = 25;
 }
 
 // ScalingCommand is issued by the Zone Controller to an Infra Controller.

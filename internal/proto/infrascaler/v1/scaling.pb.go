@@ -214,21 +214,22 @@ type RingObservation struct {
 	ReadyNodes        int32 `protobuf:"varint,11,opt,name=ready_nodes,json=readyNodes,proto3" json:"ready_nodes,omitempty"`
 	ProvisioningNodes int32 `protobuf:"varint,12,opt,name=provisioning_nodes,json=provisioningNodes,proto3" json:"provisioning_nodes,omitempty"`
 	DrainingNodes     int32 `protobuf:"varint,13,opt,name=draining_nodes,json=drainingNodes,proto3" json:"draining_nodes,omitempty"`
-	RemainingQuota    int32 `protobuf:"varint,14,opt,name=remaining_quota,json=remainingQuota,proto3" json:"remaining_quota,omitempty"` // Remaining quota of nodes that can be provisioned in this ring.
-	MinNodes          int32 `protobuf:"varint,15,opt,name=min_nodes,json=minNodes,proto3" json:"min_nodes,omitempty"`
-	MaxNodes          int32 `protobuf:"varint,16,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
+	StandbyNodes      int32 `protobuf:"varint,14,opt,name=standby_nodes,json=standbyNodes,proto3" json:"standby_nodes,omitempty"`       // Suspended (STANDBY / PAUSED) nodes held ready for fast resume.
+	RemainingQuota    int32 `protobuf:"varint,15,opt,name=remaining_quota,json=remainingQuota,proto3" json:"remaining_quota,omitempty"` // Remaining quota of nodes that can be provisioned in this ring.
+	MinNodes          int32 `protobuf:"varint,16,opt,name=min_nodes,json=minNodes,proto3" json:"min_nodes,omitempty"`
+	MaxNodes          int32 `protobuf:"varint,17,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
 	// Infrastructure cost over the interval.
-	IntervalEnergyKwh      float64 `protobuf:"fixed64,17,opt,name=interval_energy_kwh,json=intervalEnergyKwh,proto3" json:"interval_energy_kwh,omitempty"`
-	IntervalAllocationCost float64 `protobuf:"fixed64,18,opt,name=interval_allocation_cost,json=intervalAllocationCost,proto3" json:"interval_allocation_cost,omitempty"`
+	IntervalEnergyKwh      float64 `protobuf:"fixed64,18,opt,name=interval_energy_kwh,json=intervalEnergyKwh,proto3" json:"interval_energy_kwh,omitempty"`
+	IntervalAllocationCost float64 `protobuf:"fixed64,19,opt,name=interval_allocation_cost,json=intervalAllocationCost,proto3" json:"interval_allocation_cost,omitempty"`
 	// Action admissibility flags for masking.
-	CanScaleOut bool `protobuf:"varint,19,opt,name=can_scale_out,json=canScaleOut,proto3" json:"can_scale_out,omitempty"`
-	CanScaleIn  bool `protobuf:"varint,20,opt,name=can_scale_in,json=canScaleIn,proto3" json:"can_scale_in,omitempty"`
+	CanScaleOut bool `protobuf:"varint,20,opt,name=can_scale_out,json=canScaleOut,proto3" json:"can_scale_out,omitempty"`
+	CanScaleIn  bool `protobuf:"varint,21,opt,name=can_scale_in,json=canScaleIn,proto3" json:"can_scale_in,omitempty"`
 	// Number of scaling operations currently in progress in this ring.
-	PendingOperations int32 `protobuf:"varint,21,opt,name=pending_operations,json=pendingOperations,proto3" json:"pending_operations,omitempty"`
+	PendingOperations int32 `protobuf:"varint,22,opt,name=pending_operations,json=pendingOperations,proto3" json:"pending_operations,omitempty"`
 	// MAB-aware routing telemetry over the interval, in [0.0, 1.0].
-	MabSelectedShare  float64 `protobuf:"fixed64,22,opt,name=mab_selected_share,json=mabSelectedShare,proto3" json:"mab_selected_share,omitempty"`
-	MabFallbackRate   float64 `protobuf:"fixed64,23,opt,name=mab_fallback_rate,json=mabFallbackRate,proto3" json:"mab_fallback_rate,omitempty"`
-	MabFallbackInRate float64 `protobuf:"fixed64,24,opt,name=mab_fallback_in_rate,json=mabFallbackInRate,proto3" json:"mab_fallback_in_rate,omitempty"`
+	MabSelectedShare  float64 `protobuf:"fixed64,23,opt,name=mab_selected_share,json=mabSelectedShare,proto3" json:"mab_selected_share,omitempty"`
+	MabFallbackRate   float64 `protobuf:"fixed64,24,opt,name=mab_fallback_rate,json=mabFallbackRate,proto3" json:"mab_fallback_rate,omitempty"`
+	MabFallbackInRate float64 `protobuf:"fixed64,25,opt,name=mab_fallback_in_rate,json=mabFallbackInRate,proto3" json:"mab_fallback_in_rate,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -350,6 +351,13 @@ func (x *RingObservation) GetProvisioningNodes() int32 {
 func (x *RingObservation) GetDrainingNodes() int32 {
 	if x != nil {
 		return x.DrainingNodes
+	}
+	return 0
+}
+
+func (x *RingObservation) GetStandbyNodes() int32 {
+	if x != nil {
+		return x.StandbyNodes
 	}
 	return 0
 }
@@ -698,7 +706,7 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x1cinfrascaler/v1/scaling.proto\x12\x0einfrascaler.v1\"T\n" +
 	"\x12ObserveRingRequest\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12%\n" +
-	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xfd\a\n" +
+	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xa2\b\n" +
 	"\x0fRingObservation\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12\x1f\n" +
 	"\vtimestamp_s\x18\x02 \x01(\x01R\n" +
@@ -715,19 +723,20 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\vready_nodes\x18\v \x01(\x05R\n" +
 	"readyNodes\x12-\n" +
 	"\x12provisioning_nodes\x18\f \x01(\x05R\x11provisioningNodes\x12%\n" +
-	"\x0edraining_nodes\x18\r \x01(\x05R\rdrainingNodes\x12'\n" +
-	"\x0fremaining_quota\x18\x0e \x01(\x05R\x0eremainingQuota\x12\x1b\n" +
-	"\tmin_nodes\x18\x0f \x01(\x05R\bminNodes\x12\x1b\n" +
-	"\tmax_nodes\x18\x10 \x01(\x05R\bmaxNodes\x12.\n" +
-	"\x13interval_energy_kwh\x18\x11 \x01(\x01R\x11intervalEnergyKwh\x128\n" +
-	"\x18interval_allocation_cost\x18\x12 \x01(\x01R\x16intervalAllocationCost\x12\"\n" +
-	"\rcan_scale_out\x18\x13 \x01(\bR\vcanScaleOut\x12 \n" +
-	"\fcan_scale_in\x18\x14 \x01(\bR\n" +
+	"\x0edraining_nodes\x18\r \x01(\x05R\rdrainingNodes\x12#\n" +
+	"\rstandby_nodes\x18\x0e \x01(\x05R\fstandbyNodes\x12'\n" +
+	"\x0fremaining_quota\x18\x0f \x01(\x05R\x0eremainingQuota\x12\x1b\n" +
+	"\tmin_nodes\x18\x10 \x01(\x05R\bminNodes\x12\x1b\n" +
+	"\tmax_nodes\x18\x11 \x01(\x05R\bmaxNodes\x12.\n" +
+	"\x13interval_energy_kwh\x18\x12 \x01(\x01R\x11intervalEnergyKwh\x128\n" +
+	"\x18interval_allocation_cost\x18\x13 \x01(\x01R\x16intervalAllocationCost\x12\"\n" +
+	"\rcan_scale_out\x18\x14 \x01(\bR\vcanScaleOut\x12 \n" +
+	"\fcan_scale_in\x18\x15 \x01(\bR\n" +
 	"canScaleIn\x12-\n" +
-	"\x12pending_operations\x18\x15 \x01(\x05R\x11pendingOperations\x12,\n" +
-	"\x12mab_selected_share\x18\x16 \x01(\x01R\x10mabSelectedShare\x12*\n" +
-	"\x11mab_fallback_rate\x18\x17 \x01(\x01R\x0fmabFallbackRate\x12/\n" +
-	"\x14mab_fallback_in_rate\x18\x18 \x01(\x01R\x11mabFallbackInRate\"\x88\x02\n" +
+	"\x12pending_operations\x18\x16 \x01(\x05R\x11pendingOperations\x12,\n" +
+	"\x12mab_selected_share\x18\x17 \x01(\x01R\x10mabSelectedShare\x12*\n" +
+	"\x11mab_fallback_rate\x18\x18 \x01(\x01R\x0fmabFallbackRate\x12/\n" +
+	"\x14mab_fallback_in_rate\x18\x19 \x01(\x01R\x11mabFallbackInRate\"\x88\x02\n" +
 	"\x0eScalingCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1f\n" +

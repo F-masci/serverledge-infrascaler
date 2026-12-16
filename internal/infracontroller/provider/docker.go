@@ -1,4 +1,4 @@
-package infracontroller
+package provider
 
 import (
 	"context"
@@ -162,9 +162,7 @@ func (p *DockerNodeProvider) ProvisionNode(ctx context.Context, spec ProvisionSp
 }
 
 // TerminateNode stops and removes the Docker container associated with ref.
-// If ref.ProviderID is empty (e.g., for an initial worker started by Docker Compose),
-// it resolves the container ID by serverledge.node_name or com.docker.compose.service label.
-func (p *DockerNodeProvider) TerminateNode(ctx context.Context, ref NodeRef) error {
+func (p *DockerNodeProvider) resolveTargetID(ctx context.Context, ref NodeRef) (string, error) {
 	targetID := ref.ProviderID
 	if targetID == "" && ref.NodeName != "" {
 		resolved, err := p.resolveContainerID(ctx, ref.NodeName)
@@ -175,7 +173,18 @@ func (p *DockerNodeProvider) TerminateNode(ctx context.Context, ref NodeRef) err
 		}
 	}
 	if targetID == "" {
-		return fmt.Errorf("cannot terminate node with empty provider ID and node name")
+		return "", fmt.Errorf("empty provider ID and node name")
+	}
+	return targetID, nil
+}
+
+// TerminateNode stops and removes the Docker container corresponding to ref.
+// If ref.ProviderID is empty (e.g., for an initial worker started by Docker Compose),
+// it resolves the container ID by serverledge.node_name or com.docker.compose.service label.
+func (p *DockerNodeProvider) TerminateNode(ctx context.Context, ref NodeRef) error {
+	targetID, err := p.resolveTargetID(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("cannot terminate node: %w", err)
 	}
 
 	timeoutSecs := int(p.cfg.StopTimeout.Seconds())
@@ -191,6 +200,30 @@ func (p *DockerNodeProvider) TerminateNode(ctx context.Context, ref NodeRef) err
 		return fmt.Errorf("docker remove container %s: %w", targetID, err)
 	}
 
+	return nil
+}
+
+// SuspendNode pauses the Docker container corresponding to ref (STANDBY / PAUSED).
+func (p *DockerNodeProvider) SuspendNode(ctx context.Context, ref NodeRef) error {
+	targetID, err := p.resolveTargetID(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("cannot suspend node: %w", err)
+	}
+	if err := p.cli.ContainerPause(ctx, targetID); err != nil {
+		return fmt.Errorf("docker pause container %s: %w", targetID, err)
+	}
+	return nil
+}
+
+// ResumeNode unpauses a previously paused Docker container corresponding to ref.
+func (p *DockerNodeProvider) ResumeNode(ctx context.Context, ref NodeRef) error {
+	targetID, err := p.resolveTargetID(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("cannot resume node: %w", err)
+	}
+	if err := p.cli.ContainerUnpause(ctx, targetID); err != nil {
+		return fmt.Errorf("docker unpause container %s: %w", targetID, err)
+	}
 	return nil
 }
 

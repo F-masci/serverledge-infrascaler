@@ -32,6 +32,7 @@ func StartAPIServer(e *echo.Echo) {
 	e.GET("/status", GetServerStatus)
 	e.POST("/drain", DrainNode)
 	e.GET("/drain", GetDrainStatus)
+	e.POST("/resume", ResumeNode)
 	e.POST("/prewarm", PrewarmFunction)
 
 	if config.GetBool(config.METRICS_ENABLED, false) {

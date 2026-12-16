@@ -65,6 +65,14 @@ func StartDrain() (alreadyDraining bool, currentInFlight int64) {
 	return already, inFlight
 }
 
+// StopDrain exits draining mode so a node resumed from STANDBY can accept new invocations.
+func StopDrain() {
+	drainMu.Lock()
+	draining = false
+	drainDoneCh = nil
+	drainMu.Unlock()
+}
+
 // WaitForDrain blocks until all in-flight requests complete or ctx is canceled.
 // If the node is not draining or already has zero in-flight requests, it returns immediately.
 func WaitForDrain(ctx context.Context) error {

@@ -13,6 +13,7 @@ const (
 	defaultBootTimeout       = 60 * time.Second
 	defaultDrainTimeout      = 30 * time.Second
 	defaultDrainPollInterval = 250 * time.Millisecond
+	defaultStandbyTimeout    = 30 * time.Minute
 	defaultHTTPTimeout       = 3 * time.Second
 	defaultNodeMemoryMB      = 1024
 	defaultNodeCPUs          = 2.0
@@ -30,6 +31,15 @@ type Config struct {
 	// MinNodes and MaxNodes bound the pool size and define the acquirable quota.
 	MinNodes int
 	MaxNodes int
+
+	// StandbyEnabled enables suspending drained nodes into STANDBY instead of terminating
+	// them, provided the configured NodeProvider implements StandbyNodeProvider.
+	StandbyEnabled bool
+	// MaxStandbyNodes bounds how many nodes the simple scale-in heuristic keeps in STANDBY.
+	MaxStandbyNodes int
+	// StandbyTimeout is the maximum time a node can remain in STANDBY before being terminated
+	// automatically (defaults to 30m when StandbyEnabled is true).
+	StandbyTimeout time.Duration
 
 	// BootTimeout is the maximum wait for a newly provisioned node to register in etcd.
 	BootTimeout time.Duration
@@ -97,5 +107,11 @@ func (c *Config) applyDefaults() {
 	}
 	if c.NodeCPUs <= 0 {
 		c.NodeCPUs = defaultNodeCPUs
+	}
+	if c.StandbyEnabled && c.MaxStandbyNodes <= 0 {
+		c.MaxStandbyNodes = 1
+	}
+	if c.StandbyEnabled && c.StandbyTimeout <= 0 {
+		c.StandbyTimeout = defaultStandbyTimeout
 	}
 }

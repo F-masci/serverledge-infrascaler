@@ -15,6 +15,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/grpc"
@@ -43,12 +44,17 @@ func main() {
 		busyWatts         float64
 		bootWatts         float64
 		drainWatts        float64
+		standbyWatts      float64
 		powerMeterKind    string
 		raplPath          string
 		powerHTTPPath     string
 		powerPromURL      string
 		powerPromQuery    string
 		allocCostHr       float64
+		standbyAllocCost  float64
+		standbyEnabled    bool
+		maxStandbyNodes   int
+		standbyTimeout    time.Duration
 		dockerImage       string
 		dockerNetwork     string
 		dockerNetworkMode string
@@ -78,12 +84,17 @@ func main() {
 	flag.Float64Var(&busyWatts, "busy-watts", 60.0, "full-load power draw (W) of a ready node")
 	flag.Float64Var(&bootWatts, "boot-watts", 45.0, "power draw (W) of a node while booting")
 	flag.Float64Var(&drainWatts, "drain-watts", 25.0, "power draw (W) of a node while draining")
+	flag.Float64Var(&standbyWatts, "standby-watts", 2.0, "power draw (W) of a suspended node in STANDBY")
 	flag.StringVar(&powerMeterKind, "power-meter", "linear", "power meter backend: linear | rapl | http | prometheus")
 	flag.StringVar(&raplPath, "rapl-path", power.DefaultRAPLDomainDir, "Linux sysfs RAPL domain directory (used when -power-meter=rapl)")
 	flag.StringVar(&powerHTTPPath, "power-http-path", "/energy", "per-node HTTP energy counter path (used when -power-meter=http)")
 	flag.StringVar(&powerPromURL, "power-prom-url", "", "Prometheus base URL (used when -power-meter=prometheus)")
 	flag.StringVar(&powerPromQuery, "power-prom-query", power.DefaultKeplerContainerQuery, "PromQL template for cumulative container energy in Joules")
 	flag.Float64Var(&allocCostHr, "alloc-cost-per-hour", 0.0, "optional non-energy allocation cost per node-hour")
+	flag.Float64Var(&standbyAllocCost, "standby-alloc-cost-per-hour", 1.0, "optional allocation cost per node-hour while in STANDBY")
+	flag.BoolVar(&standbyEnabled, "standby-enabled", false, "enable suspending drained nodes in STANDBY (requires StandbyNodeProvider support)")
+	flag.IntVar(&maxStandbyNodes, "max-standby-nodes", 1, "maximum number of nodes kept in STANDBY by the scale-in heuristic")
+	flag.DurationVar(&standbyTimeout, "standby-timeout", 30*time.Minute, "maximum time a node can remain in STANDBY before being terminated")
 	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
 	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker bridge network for provisioned worker containers")
 	flag.StringVar(&dockerNetworkMode, "docker-network-mode", "", "optional Docker network mode (e.g. host)")
@@ -118,7 +129,7 @@ func main() {
 	if dockerSecurityOpt != "" {
 		securityOpts = append(securityOpts, dockerSecurityOpt)
 	}
-	provider, err := infracontroller.NewDockerNodeProvider(infracontroller.DockerProviderConfig{
+	nodeProvider, err := provider.NewDockerNodeProvider(provider.DockerProviderConfig{
 		Image:            dockerImage,
 		Network:          dockerNetwork,
 		NetworkMode:      dockerNetworkMode,
@@ -131,15 +142,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("[InfraController] failed to create DockerNodeProvider: %v", err)
 	}
-	defer func() { _ = provider.Close() }()
+	defer func() { _ = nodeProvider.Close() }()
 
 	powerFactory, err := power.NewFactory(power.Config{
 		Kind: powerMeterKind,
 		Profile: power.Profile{
-			IdleWatts:  idleWatts,
-			BusyWatts:  busyWatts,
-			BootWatts:  bootWatts,
-			DrainWatts: drainWatts,
+			IdleWatts:    idleWatts,
+			BusyWatts:    busyWatts,
+			BootWatts:    bootWatts,
+			DrainWatts:   drainWatts,
+			StandbyWatts: standbyWatts,
 		},
 		RAPLPath:        raplPath,
 		HTTPPath:        powerHTTPPath,
@@ -150,15 +162,21 @@ func main() {
 		log.Fatalf("[InfraController] %v", err)
 	}
 	powerTracker := power.NewTracker(powerFactory)
-	costTracker := cost.NewTracker(cost.HourlyFactory(allocCostHr))
+	costTracker := cost.NewTracker(cost.HourlyFactory(cost.Profile{
+		CostPerNodeHour:        allocCostHr,
+		StandbyCostPerNodeHour: standbyAllocCost,
+	}))
 
 	cfg := infracontroller.Config{
-		Area:         area,
-		RingID:       ringID,
-		Arch:         arch,
-		MinNodes:     minNodes,
-		MaxNodes:     maxNodes,
-		BootTimeout:  bootTimeout,
+		Area:            area,
+		RingID:          ringID,
+		Arch:            arch,
+		MinNodes:        minNodes,
+		MaxNodes:        maxNodes,
+		StandbyEnabled:  standbyEnabled,
+		MaxStandbyNodes: maxStandbyNodes,
+		StandbyTimeout:  standbyTimeout,
+		BootTimeout:     bootTimeout,
 		DrainTimeout: drainTimeout,
 		Cooldown:     cooldown,
 		LBBaseURL:    lbURL,
@@ -169,7 +187,7 @@ func main() {
 		CostTracker:  costTracker,
 	}
 
-	controller, err := infracontroller.NewController(cfg, provider)
+	controller, err := infracontroller.NewController(cfg, nodeProvider)
 	if err != nil {
 		log.Fatalf("[InfraController] failed to initialize controller: %v", err)
 	}
