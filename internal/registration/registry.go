@@ -113,6 +113,12 @@ func registerToEtcd(target registrationTarget) error {
 	if reg.HoldTimeoutS > 0 {
 		payload = fmt.Sprintf("%s;%g", payload, reg.HoldTimeoutS)
 	}
+	if reg.Weight > 1 {
+		payload = fmt.Sprintf("%s;w=%d", payload, reg.Weight)
+	}
+	if reg.Flavor != "" {
+		payload = fmt.Sprintf("%s;f=%s", payload, reg.Flavor)
+	}
 
 	// Save component registration under the target's etcd namespace with the active lease.
 	etcdKey := target.etcdKey(reg)
@@ -173,6 +179,11 @@ func keepAliveLease(leaseID clientv3.LeaseID) {
 	}
 }
 
+// ParseNodeRegistrationPayload parses a raw etcd registration payload into a NodeRegistration.
+func ParseNodeRegistrationPayload(area string, key string, payload []byte) (NodeRegistration, error) {
+	return parseEtcdRegisteredNode(area, key, payload)
+}
+
 // I think that have to modify this
 func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegistration, error) {
 	payloadStr := string(payload)
@@ -201,9 +212,27 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 		machineTag = split[4]
 	}
 	var holdTimeoutS float64
-	if len(split) > 5 && split[5] != "" {
-		if parsed, parseErr := strconv.ParseFloat(split[5], 64); parseErr == nil && parsed > 0 {
-			holdTimeoutS = parsed
+	weight := 1
+	var flavor string
+	for i := 5; i < len(split); i++ {
+		tok := strings.TrimSpace(split[i])
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "w=") {
+			if parsedW, parseErr := strconv.Atoi(strings.TrimPrefix(tok, "w=")); parseErr == nil && parsedW > 0 {
+				weight = parsedW
+			}
+			continue
+		}
+		if strings.HasPrefix(tok, "f=") {
+			flavor = strings.TrimSpace(strings.TrimPrefix(tok, "f="))
+			continue
+		}
+		if i == 5 {
+			if parsed, parseErr := strconv.ParseFloat(tok, 64); parseErr == nil && parsed > 0 {
+				holdTimeoutS = parsed
+			}
 		}
 	}
 
@@ -217,6 +246,8 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 		IPAddress:    ipAddress,
 		APIPort:      apiPort,
 		UDPPort:      udpPort,
+		Weight:       weight,
+		Flavor:       flavor,
 		HoldTimeoutS: holdTimeoutS,
 	}, nil
 }

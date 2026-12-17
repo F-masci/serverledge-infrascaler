@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
+	"github.com/serverledge-faas/serverledge/internal/lb"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/protobuf/proto"
@@ -36,31 +38,38 @@ const (
 // managedNode holds the controller's live lifecycle and utilization state for a single node.
 type managedNode struct {
 	Ref                provider.NodeRef
+	Flavor             flavor.NodeFlavor
 	State              NodeState
 	ProvisionStartedAt time.Time
 	ReadyAt            time.Time
 	DrainStartedAt     time.Time
 	StandbyStartedAt   time.Time
 	standbyTimer       *time.Timer
+	TotalCPUs          float64
+	TotalMemMB         int64
+	LastUsedCPU        float64
+	LastUsedMemMB      int64
 	LastCPUUtil        float64
 	LastMemUtil        float64
 	LastInFlight       int64
 }
 
 // Controller manages scaling, lifecycle transitions, quotas, idempotent command
-// tracking, and observations for a single homogeneous ring (machine_tag).
+// tracking, and observations for a single ring (machine_tag), supporting multiple node flavors.
 type Controller struct {
 	mu              sync.Mutex
 	cfg             Config
 	provider        provider.NodeProvider
 	standbyProvider provider.StandbyNodeProvider
+	flavorSelector  flavor.Selector
 	powerTracker    *power.Tracker
 	costTracker     *cost.Tracker
 	httpClient      *http.Client
 
-	nodes        map[string]*managedNode
-	commands     map[string]*infrascalerv1.ScalingResult
-	stateVersion int64
+	nodes         map[string]*managedNode
+	commands      map[string]*infrascalerv1.ScalingResult
+	lastTelemetry lb.RingTelemetrySnapshot
+	stateVersion  int64
 
 	lastTransitionAt time.Time
 	nextNodeSeq      uint64
@@ -103,6 +112,7 @@ func NewController(cfg Config, nodeProvider provider.NodeProvider) (*Controller,
 		cfg:             cfg,
 		provider:        nodeProvider,
 		standbyProvider: standbyProvider,
+		flavorSelector:  cfg.FlavorSelector,
 		powerTracker:    powerTracker,
 		costTracker:     costTracker,
 		httpClient:      &http.Client{Timeout: defaultHTTPTimeout},
@@ -150,14 +160,19 @@ func (c *Controller) SyncInitialNodes(_ context.Context) error {
 			}
 			continue
 		}
+		flavor := c.matchFlavor(n.Flavor, n.Weight)
 		c.nodes[n.Key] = &managedNode{
 			Ref: provider.NodeRef{
 				NodeName: n.Key,
 				APIURL:   apiURL,
 			},
-			State:   NodeStateReady,
-			ReadyAt: now,
+			Flavor:     flavor,
+			State:      NodeStateReady,
+			ReadyAt:    now,
+			TotalCPUs:  flavor.CPUs,
+			TotalMemMB: flavor.MemoryMB,
 		}
+		c.registerFlavorMetersLocked(n.Key, flavor)
 		changed = true
 	}
 	if changed {
@@ -350,21 +365,49 @@ func (c *Controller) storeRejectedLocked(cmd *infrascalerv1.ScalingCommand, reas
 	return cloneResult(res)
 }
 
-// countsLocked returns the current counts of ready, provisioning, draining, and standby nodes.
+// countsLocked returns the current capacity in equivalent weight units of
+// ready, provisioning, draining, and standby nodes.
 func (c *Controller) countsLocked() (ready, provisioning, draining, standby int) {
 	for _, n := range c.nodes {
+		w := n.Flavor.Weight
 		switch n.State {
 		case NodeStateReady:
-			ready++
+			ready += w
 		case NodeStateProvisioning:
-			provisioning++
+			provisioning += w
 		case NodeStateDraining:
-			draining++
+			draining += w
 		case NodeStateStandby:
-			standby++
+			standby += w
 		}
 	}
 	return ready, provisioning, draining, standby
+}
+
+// weightedUtilizationLocked computes capacity-weighted CPU and memory utilization across READY nodes.
+func (c *Controller) weightedUtilizationLocked() (float64, float64) {
+	var totalCPU, usedCPU float64
+	var totalMem, usedMem int64
+
+	for _, n := range c.nodes {
+		if n.State != NodeStateReady {
+			continue
+		}
+		totalCPU += n.TotalCPUs
+		usedCPU += n.LastUsedCPU
+		totalMem += n.TotalMemMB
+		usedMem += n.LastUsedMemMB
+	}
+
+	avgCPU := 0.0
+	if totalCPU > 0 {
+		avgCPU = clamp01(usedCPU / totalCPU)
+	}
+	avgMem := 0.0
+	if totalMem > 0 {
+		avgMem = clamp01(float64(usedMem) / float64(totalMem))
+	}
+	return avgCPU, avgMem
 }
 
 // remainingQuotaLocked returns the number of nodes that can still be provisioned.

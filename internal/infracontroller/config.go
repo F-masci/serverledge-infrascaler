@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 )
 
@@ -55,9 +56,21 @@ type Config struct {
 	// EtcdAddress is passed to newly provisioned Serverledge nodes.
 	EtcdAddress string
 
-	// NodeMemoryMB and NodeCPUs describe the homogeneous resource capacity of nodes in this ring.
+	// NodeMemoryMB and NodeCPUs describe the default resource capacity of nodes in this ring
+	// when Flavors is empty (homogeneous ring).
 	NodeMemoryMB int64
 	NodeCPUs     float64
+
+	// Flavors defines the catalog of selectable node sizes for this ring.
+	// When empty, Validate populates a single default flavor from NodeMemoryMB and NodeCPUs with Weight=1.
+	Flavors []flavor.NodeFlavor
+	// FlavorSelector selects node flavors on scale-out and consolidation candidates on scale-in.
+	// When nil, Validate defaults to StaticSelector.
+	FlavorSelector flavor.Selector
+	// FlavorSelectorName optionally selects a built-in flavor.Selector when FlavorSelector is nil.
+	FlavorSelectorName string
+	// FlavorSelectorConfig configures thresholds for built-in flavor.Selector implementations.
+	FlavorSelectorConfig flavor.SelectorConfig
 
 	// PowerTracker manages per-node electrical energy meters (defaults to a zero-watt LinearFactory Tracker).
 	PowerTracker *power.Tracker
@@ -85,6 +98,30 @@ func (c *Config) Validate() error {
 	}
 
 	c.applyDefaults()
+
+	if len(c.Flavors) == 0 {
+		c.Flavors = []flavor.NodeFlavor{
+			{
+				Name:     "default",
+				MemoryMB: c.NodeMemoryMB,
+				CPUs:     c.NodeCPUs,
+				Weight:   1,
+			},
+		}
+	}
+	normalized, err := flavor.Normalize(c.Flavors)
+	if err != nil {
+		return fmt.Errorf("invalid flavors: %w", err)
+	}
+	c.Flavors = normalized
+
+	if c.FlavorSelector == nil {
+		sel, err := flavor.NewSelector(c.FlavorSelectorName, c.FlavorSelectorConfig)
+		if err != nil {
+			return fmt.Errorf("invalid flavor selector: %w", err)
+		}
+		c.FlavorSelector = sel
+	}
 	return nil
 }
 

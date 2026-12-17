@@ -40,6 +40,10 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	// Poll /status on each READY node to refresh CPU, memory, and in-flight counts.
 	type nodeSample struct {
 		name     string
+		totalCPU float64
+		usedCPU  float64
+		totalMem int64
+		usedMem  int64
 		cpuUtil  float64
 		memUtil  float64
 		inFlight int64
@@ -59,13 +63,18 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		if info.TotalCPU > 0 {
 			cpuUtil = clamp01(info.UsedCPU / info.TotalCPU)
 		}
+		var usedMem int64
 		memUtil := 0.0
 		if info.TotalMemory > 0 {
-			usedMem := info.TotalMemory - info.AvailableMemory
+			usedMem = max(0, info.TotalMemory-info.AvailableMemory)
 			memUtil = clamp01(float64(usedMem) / float64(info.TotalMemory))
 		}
 		samples = append(samples, nodeSample{
 			name:     ref.NodeName,
+			totalCPU: info.TotalCPU,
+			usedCPU:  info.UsedCPU,
+			totalMem: info.TotalMemory,
+			usedMem:  usedMem,
 			cpuUtil:  cpuUtil,
 			memUtil:  memUtil,
 			inFlight: info.InFlightRequests,
@@ -92,41 +101,29 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	powerSamples := c.snapshotPowerSamplesLocked()
 	costSamples := c.snapshotCostSamplesLocked()
 
-	// Apply freshly polled per-node metrics and compute mean ring utilization across READY nodes.
+	// Apply freshly polled per-node metrics and store latest LB telemetry for FlavorSelector.
+	c.lastTelemetry = lbSnap
 	for _, s := range samples {
 		if !s.valid {
 			continue
 		}
 		if n, ok := c.nodes[s.name]; ok {
+			if s.totalCPU > 0 {
+				n.TotalCPUs = s.totalCPU
+				n.LastUsedCPU = s.usedCPU
+			}
+			if s.totalMem > 0 {
+				n.TotalMemMB = s.totalMem
+				n.LastUsedMemMB = s.usedMem
+			}
 			n.LastCPUUtil = s.cpuUtil
 			n.LastMemUtil = s.memUtil
 			n.LastInFlight = s.inFlight
 		}
 	}
 
-	var cpuSum, memSum float64
-	readyCount, provisioningCount, drainingCount, standbyCount := 0, 0, 0, 0
-	for _, n := range c.nodes {
-		switch n.State {
-		case NodeStateReady:
-			readyCount++
-			cpuSum += n.LastCPUUtil
-			memSum += n.LastMemUtil
-		case NodeStateProvisioning:
-			provisioningCount++
-		case NodeStateDraining:
-			drainingCount++
-		case NodeStateStandby:
-			standbyCount++
-		}
-	}
-
-	avgCPU := 0.0
-	avgMem := 0.0
-	if readyCount > 0 {
-		avgCPU = clamp01(cpuSum / float64(readyCount))
-		avgMem = clamp01(memSum / float64(readyCount))
-	}
+	readyCount, provisioningCount, drainingCount, standbyCount := c.countsLocked()
+	avgCPU, avgMem := c.weightedUtilizationLocked()
 
 	remainingQuota := c.remainingQuotaLocked()
 	canScaleOut := c.canScaleOutLocked()

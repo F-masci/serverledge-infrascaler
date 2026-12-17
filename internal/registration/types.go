@@ -15,6 +15,8 @@ type NodeRegistration struct {
 	IPAddress         string
 	APIPort           int
 	UDPPort           int
+	Weight            int
+	Flavor            string
 	IsLoadBalancer    bool
 	IsInfraController bool
 	HoldTimeoutS      float64

@@ -7,43 +7,42 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 )
 
-// canScaleOutLocked reports whether the ring can either resume a STANDBY node or provision a new one.
+// canScaleOutLocked reports whether the ring can either resume a fitting STANDBY node
+// or provision at least the smallest configured flavor within RemainingQuota.
 func (c *Controller) canScaleOutLocked() bool {
-	ready, provisioning, draining, standby := c.countsLocked()
-	if c.standbyProvider != nil && standby > 0 {
-		return ready+provisioning < c.cfg.MaxNodes
-	}
-	return ready+provisioning+draining < c.cfg.MaxNodes
-}
-
-// selectStandbyCandidateLocked picks a deterministic STANDBY node to resume on scale-out.
-func (c *Controller) selectStandbyCandidateLocked() *managedNode {
-	if c.standbyProvider == nil {
-		return nil
-	}
-	var best *managedNode
-	for _, n := range c.nodes {
-		if n.State == NodeStateStandby {
-			if best == nil || n.Ref.NodeName < best.Ref.NodeName {
-				best = n
+	ready, provisioning, _, _ := c.countsLocked()
+	if c.standbyProvider != nil {
+		headroom := c.cfg.MaxNodes - (ready + provisioning)
+		for _, n := range c.nodes {
+			if n.State == NodeStateStandby && n.Flavor.Weight <= headroom {
+				return true
 			}
 		}
 	}
-	return best
+	return c.remainingQuotaLocked() >= c.cfg.Flavors[0].Weight
 }
 
-// startScaleOutLocked resumes a STANDBY node if available, or reserves
-// quota for a new node in PROVISIONING state and launches cold-boot provisioning.
-// TODO: consider cost and power metrics when deciding whether to resume or provision.
+// startScaleOutLocked resumes a fitting STANDBY node if selected by FlavorSelector,
+// or reserves quota for a new node with the selected flavor and launches cold-boot provisioning.
 func (c *Controller) startScaleOutLocked(cmd *infrascalerv1.ScalingCommand, now time.Time, updateCooldown bool) *infrascalerv1.ScalingResult {
-	if candidate := c.selectStandbyCandidateLocked(); candidate != nil {
-		return c.startResumeNodeLocked(cmd, candidate, now, updateCooldown)
+	ctx := c.buildScaleOutContextLocked(!updateCooldown)
+	if standbySnaps := c.standbySnapshotsLocked(); len(standbySnaps) > 0 {
+		if name, ok := c.flavorSelector.SelectStandbyResume(ctx, standbySnaps); ok {
+			if candidate, exists := c.nodes[name]; exists && candidate.State == NodeStateStandby {
+				return c.startResumeNodeLocked(cmd, candidate, now, updateCooldown)
+			}
+		}
 	}
-	return c.startProvisionNodeLocked(cmd, now, updateCooldown)
+	selectedFlavor, ok := c.flavorSelector.SelectScaleOutFlavor(ctx)
+	if !ok {
+		return c.storeRejectedLocked(cmd, "no flavor fits remaining quota")
+	}
+	return c.startProvisionNodeLocked(cmd, selectedFlavor, now, updateCooldown)
 }
 
 // startResumeNodeLocked transitions a STANDBY node to PROVISIONING and launches fast resume.
@@ -71,14 +70,18 @@ func (c *Controller) startResumeNodeLocked(cmd *infrascalerv1.ScalingCommand, ca
 	return res
 }
 
-// startProvisionNodeLocked reserves quota for a new node in PROVISIONING state and launches cold boot.
-func (c *Controller) startProvisionNodeLocked(cmd *infrascalerv1.ScalingCommand, now time.Time, updateCooldown bool) *infrascalerv1.ScalingResult {
+// startProvisionNodeLocked reserves quota for a new node of f in PROVISIONING state and launches cold boot.
+func (c *Controller) startProvisionNodeLocked(cmd *infrascalerv1.ScalingCommand, f flavor.NodeFlavor, now time.Time, updateCooldown bool) *infrascalerv1.ScalingResult {
 	nodeName := c.nextNodeNameLocked()
 	c.nodes[nodeName] = &managedNode{
 		Ref:                provider.NodeRef{NodeName: nodeName},
+		Flavor:             f,
 		State:              NodeStateProvisioning,
 		ProvisionStartedAt: now,
+		TotalCPUs:          f.CPUs,
+		TotalMemMB:         f.MemoryMB,
 	}
+	c.registerFlavorMetersLocked(nodeName, f)
 	if updateCooldown {
 		c.lastTransitionAt = now
 	}
@@ -91,12 +94,12 @@ func (c *Controller) startProvisionNodeLocked(cmd *infrascalerv1.ScalingCommand,
 	}
 	c.commands[cmd.CommandId] = res
 	c.wg.Add(1)
-	go c.runScaleOut(cmd, nodeName)
+	go c.runScaleOut(cmd, nodeName, f)
 	return res
 }
 
 // runScaleOut executes the asynchronous provisioning workflow for a single node.
-func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName string) {
+func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName string, f flavor.NodeFlavor) {
 	defer c.wg.Done()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_IN_PROGRESS, "", nodeName, false)
@@ -109,8 +112,10 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 		Area:        c.cfg.Area,
 		RingID:      c.cfg.RingID,
 		Arch:        c.cfg.Arch,
-		MemoryMB:    c.cfg.NodeMemoryMB,
-		CPUs:        c.cfg.NodeCPUs,
+		Flavor:      f.Name,
+		MemoryMB:    f.MemoryMB,
+		CPUs:        f.CPUs,
+		Weight:      f.Weight,
 		EtcdAddress: c.cfg.EtcdAddress,
 	}
 

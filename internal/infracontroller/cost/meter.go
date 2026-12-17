@@ -2,6 +2,7 @@ package cost
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -27,8 +28,16 @@ type NodeSample struct {
 
 // Profile holds the hourly monetary cost rates for a node or ring.
 type Profile struct {
-	CostPerNodeHour        float64
-	StandbyCostPerNodeHour float64
+	CostPerNodeHour        float64 `json:"cost_per_node_hour" yaml:"cost_per_node_hour"`
+	StandbyCostPerNodeHour float64 `json:"standby_cost_per_node_hour" yaml:"standby_cost_per_node_hour"`
+}
+
+// Validate checks that hourly cost rates are non-negative.
+func (p Profile) Validate() error {
+	if p.CostPerNodeHour < 0 || p.StandbyCostPerNodeHour < 0 {
+		return fmt.Errorf("cost rates must be >= 0")
+	}
+	return nil
 }
 
 // Meter owns infrastructural monetary cost accounting for a SINGLE node.

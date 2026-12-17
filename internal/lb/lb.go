@@ -194,6 +194,7 @@ func getTargets(region string) ([]*middleware.ProxyTarget, error) {
 		targetMeta := echo.Map{
 			"arch":        target.Arch,
 			"machine_tag": machineTag,
+			"weight":      target.Weight,
 		}
 
 		targets = append(targets, &middleware.ProxyTarget{
@@ -311,12 +312,18 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 		toAdd := true
 		for i, curr := range currentTargets {
 			if curr.Name == t.Name {
-				// A name can be reused with a different endpoint or routing metadata.
-				if curr.URL.String() != t.URL.String() || getTargetArch(curr) != getTargetArch(t) || getTargetMachineTag(curr) != getTargetMachineTag(t) {
+				// A name can be reused with a different endpoint, weight, or routing metadata.
+				hasSameURL := curr.URL.String() == t.URL.String()
+				hasSameArch := getTargetArch(curr) == getTargetArch(t)
+				hasSameMachineTag := getTargetMachineTag(curr) == getTargetMachineTag(t)
+				hasSameWeight := getTargetWeight(curr) == getTargetWeight(t)
+
+				if !hasSameURL || !hasSameArch || !hasSameMachineTag || !hasSameWeight {
 					balancer.RemoveTarget(curr.Name)
 					balancer.AddTarget(t)
 					refreshed[i] = true // AddTarget already fetches the new target status.
 				}
+
 				toKeep[i] = true
 				toAdd = false
 				break

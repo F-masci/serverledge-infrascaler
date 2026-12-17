@@ -140,6 +140,7 @@ func (p *DockerNodeProvider) ProvisionNode(ctx context.Context, spec ProvisionSp
 			"serverledge.area":      spec.Area,
 			"serverledge.ring_id":   spec.RingID,
 			"serverledge.node_name": spec.NodeName,
+			"serverledge.flavor":    spec.Flavor,
 		},
 	}
 
@@ -259,6 +260,8 @@ func buildWorkerTOML(spec ProvisionSpec, apiPort, udpPort int) string {
 	fmt.Fprintf(&b, "registry.node.id = %q\n", spec.NodeName)
 	fmt.Fprintf(&b, "node.architecture = %q\n", spec.Arch)
 	fmt.Fprintf(&b, "node.machine_tag = %q\n", spec.RingID)
+	fmt.Fprintf(&b, "node.weight = %d\n", spec.Weight)
+	fmt.Fprintf(&b, "node.flavor = %q\n", spec.Flavor)
 	fmt.Fprintf(&b, "scheduler.policy = \"default\"\n")
 	fmt.Fprintf(&b, "scheduler.queue.capacity = 2\n")
 	fmt.Fprintf(&b, "container.pool.memory = %d\n", spec.MemoryMB)

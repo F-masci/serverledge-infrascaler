@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"sort"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/api"
@@ -16,58 +15,25 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
-// canScaleInLocked reports whether the ring has READY nodes above MinNodes.
+// canScaleInLocked reports whether at least one READY node can be removed without dropping below MinNodes.
 func (c *Controller) canScaleInLocked() bool {
-	ready, _, _, _ := c.countsLocked()
-	return ready > c.cfg.MinNodes
+	return len(c.eligibleScaleInSnapshotsLocked()) > 0
 }
 
 // shouldSuspendOnScaleInLocked decides whether a drained node should be suspended into STANDBY
-// instead of terminated.
-// TODO: replace this simple heuristic with a more sophisticated policy that considers cost and power metrics.
-func (c *Controller) shouldSuspendOnScaleInLocked() bool {
+// instead of terminated, respecting MaxStandbyNodes in capacity units.
+func (c *Controller) shouldSuspendOnScaleInLocked(candidate *managedNode) bool {
 	if c.standbyProvider == nil {
 		return false
 	}
-	_, _, _, standby := c.countsLocked()
-	return standby < c.cfg.MaxStandbyNodes
-}
-
-// selectScaleInCandidateLocked picks the READY node to consolidate deterministically:
-// 1. lowest in-flight count
-// 2. lowest CPU utilization
-// 3. lowest memory utilization
-// breaking ties by lexicographical node name.
-func (c *Controller) selectScaleInCandidateLocked() *managedNode {
-	candidates := make([]*managedNode, 0, len(c.nodes))
-	for _, n := range c.nodes {
-		if n.State == NodeStateReady {
-			candidates = append(candidates, n)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if a.LastInFlight != b.LastInFlight {
-			return a.LastInFlight < b.LastInFlight
-		}
-		if a.LastCPUUtil != b.LastCPUUtil {
-			return a.LastCPUUtil < b.LastCPUUtil
-		}
-		if a.LastMemUtil != b.LastMemUtil {
-			return a.LastMemUtil < b.LastMemUtil
-		}
-		return a.Ref.NodeName < b.Ref.NodeName
-	})
-	return candidates[0]
+	_, _, _, standbyCap := c.countsLocked()
+	futureStandbyCap := standbyCap + candidate.Flavor.Weight
+	return futureStandbyCap <= c.cfg.MaxStandbyNodes
 }
 
 // startScaleInLocked chooses whether to suspend candidate into STANDBY or terminate it after drain.
 func (c *Controller) startScaleInLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time) *infrascalerv1.ScalingResult {
-	if c.shouldSuspendOnScaleInLocked() {
+	if c.shouldSuspendOnScaleInLocked(candidate) {
 		return c.startSuspendNodeLocked(cmd, candidate, now)
 	}
 	return c.startTerminateNodeLocked(cmd, candidate, now)

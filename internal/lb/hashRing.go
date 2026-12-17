@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"slices"
 	"sort"
 
 	"github.com/labstack/echo/v4/middleware"
@@ -34,14 +35,15 @@ func NewHashRing(replicas int) *HashRing {
 }
 
 func (r *HashRing) Add(t *middleware.ProxyTarget) {
-	// put replicas in the ring. To do so we'll hash the node's name + an incrementing number
-	for i := 0; i < r.replicas; i++ {
+	// Put weighted virtual replicas in the ring. To do so we'll hash the node's name + an incrementing number
+	totalReplicas := r.replicas * getTargetWeight(t)
+	for i := range totalReplicas {
 		key := fmt.Sprintf("%s#%d", t.Name, i)
 		h := hash(key)
 		r.ring = append(r.ring, h)
 		r.targets[h] = t
 	}
-	sort.Slice(r.ring, func(i, j int) bool { return r.ring[i] < r.ring[j] }) // sort the ring by hash
+	slices.Sort(r.ring) // sort the ring by hash
 	r.targetList = append(r.targetList, t)
 }
 
@@ -116,7 +118,7 @@ func (r *HashRing) RemoveByName(name string) bool {
 
 	if removed {
 		r.ring = newRing
-		sort.Slice(r.ring, func(i, j int) bool { return r.ring[i] < r.ring[j] })
+		slices.Sort(r.ring)
 		r.removeFromTargetList(name)
 
 	}

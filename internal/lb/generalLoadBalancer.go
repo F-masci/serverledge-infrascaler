@@ -719,6 +719,19 @@ func getTargetArch(t *middleware.ProxyTarget) string {
 	return ""
 }
 
+// getTargetWeight returns the positive integer weight associated with a target (defaults to 1).
+func getTargetWeight(t *middleware.ProxyTarget) int {
+	if t == nil || t.Meta == nil {
+		return 1
+	}
+
+	if w, ok := t.Meta["weight"].(int); ok && w > 0 {
+		return w
+	}
+
+	return 1
+}
+
 func containsString(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {

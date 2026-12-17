@@ -14,6 +14,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/node"
@@ -40,7 +41,12 @@ func main() {
 		holdTimeout   time.Duration
 		nodeMemMB     int64
 		nodeCPUs      float64
-		idleWatts         float64
+		flavorsFile   string
+		flavorsSpec   string
+		flavorSelName string
+		flavorTargetU float64
+		flavorSafeU   float64
+		idleWatts     float64
 		busyWatts         float64
 		bootWatts         float64
 		drainWatts        float64
@@ -80,6 +86,11 @@ func main() {
 	flag.DurationVar(&holdTimeout, "hold-timeout", 0, "per-ring request holding timeout for scale-to-zero (0 = use LB default or disabled)")
 	flag.Int64Var(&nodeMemMB, "node-memory-mb", 1024, "memory capacity (MB) per provisioned worker node")
 	flag.Float64Var(&nodeCPUs, "node-cpus", 2.0, "CPU capacity (cores) per provisioned worker node")
+	flag.StringVar(&flavorsFile, "flavors-file", "", "optional JSON/YAML file defining selectable node flavors for this ring")
+	flag.StringVar(&flavorsSpec, "flavors", "", "optional inline flavor spec (name:cpus:memory_mb[:weight],...)")
+	flag.StringVar(&flavorSelName, "flavor-selector", "", "flavor selection methodology: static | deficit (defaults to deficit when multiple flavors are configured, static otherwise)")
+	flag.Float64Var(&flavorTargetU, "flavor-target-util", 0.70, "target utilization threshold for deficit flavor selector")
+	flag.Float64Var(&flavorSafeU, "flavor-safe-util", 0.80, "maximum post-removal utilization preferred by deficit flavor selector on scale-in")
 	flag.Float64Var(&idleWatts, "idle-watts", 20.0, "idle power draw (W) of a ready node")
 	flag.Float64Var(&busyWatts, "busy-watts", 60.0, "full-load power draw (W) of a ready node")
 	flag.Float64Var(&bootWatts, "boot-watts", 45.0, "power draw (W) of a node while booting")
@@ -167,22 +178,49 @@ func main() {
 		StandbyCostPerNodeHour: standbyAllocCost,
 	}))
 
+	var flavors []flavor.NodeFlavor
+	if flavorsFile != "" && flavorsSpec != "" {
+		log.Fatalf("[InfraController] specify either -flavors-file or -flavors, not both")
+	}
+	if flavorsFile != "" {
+		loaded, err := flavor.LoadFile(flavorsFile)
+		if err != nil {
+			log.Fatalf("[InfraController] failed to load flavors file: %v", err)
+		}
+		flavors = loaded
+	} else if flavorsSpec != "" {
+		parsed, err := flavor.ParseSpec(flavorsSpec)
+		if err != nil {
+			log.Fatalf("[InfraController] failed to parse -flavors: %v", err)
+		}
+		flavors = parsed
+	}
+	if flavorSelName == "" && len(flavors) > 1 {
+		flavorSelName = flavor.SelectorDeficit
+	}
+
 	cfg := infracontroller.Config{
-		Area:            area,
-		RingID:          ringID,
-		Arch:            arch,
-		MinNodes:        minNodes,
-		MaxNodes:        maxNodes,
-		StandbyEnabled:  standbyEnabled,
-		MaxStandbyNodes: maxStandbyNodes,
-		StandbyTimeout:  standbyTimeout,
-		BootTimeout:     bootTimeout,
-		DrainTimeout: drainTimeout,
-		Cooldown:     cooldown,
-		LBBaseURL:    lbURL,
-		EtcdAddress:  etcdAddr,
-		NodeMemoryMB: nodeMemMB,
-		NodeCPUs:     nodeCPUs,
+		Area:               area,
+		RingID:             ringID,
+		Arch:               arch,
+		MinNodes:           minNodes,
+		MaxNodes:           maxNodes,
+		StandbyEnabled:     standbyEnabled,
+		MaxStandbyNodes:    maxStandbyNodes,
+		StandbyTimeout:     standbyTimeout,
+		BootTimeout:        bootTimeout,
+		DrainTimeout:       drainTimeout,
+		Cooldown:           cooldown,
+		LBBaseURL:          lbURL,
+		EtcdAddress:        etcdAddr,
+		NodeMemoryMB:       nodeMemMB,
+		NodeCPUs:           nodeCPUs,
+		Flavors:            flavors,
+		FlavorSelectorName: flavorSelName,
+		FlavorSelectorConfig: flavor.SelectorConfig{
+			TargetUtil: flavorTargetU,
+			SafeUtil:   flavorSafeU,
+		},
 		PowerTracker: powerTracker,
 		CostTracker:  costTracker,
 	}

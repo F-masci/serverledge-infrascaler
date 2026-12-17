@@ -8,8 +8,10 @@ type ProvisionSpec struct {
 	Area        string
 	RingID      string
 	Arch        string
+	Flavor      string
 	MemoryMB    int64
 	CPUs        float64
+	Weight      int
 	EtcdAddress string
 	ExtraEnv    []string
 }

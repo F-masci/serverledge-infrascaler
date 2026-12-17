@@ -31,11 +31,22 @@ type NodeSample struct {
 
 // Profile holds the parameters of the linear power model for a node or ring.
 type Profile struct {
-	IdleWatts    float64
-	BusyWatts    float64
-	BootWatts    float64
-	DrainWatts   float64
-	StandbyWatts float64
+	IdleWatts    float64 `json:"idle_watts" yaml:"idle_watts"`
+	BusyWatts    float64 `json:"busy_watts" yaml:"busy_watts"`
+	BootWatts    float64 `json:"boot_watts" yaml:"boot_watts"`
+	DrainWatts   float64 `json:"drain_watts" yaml:"drain_watts"`
+	StandbyWatts float64 `json:"standby_watts" yaml:"standby_watts"`
+}
+
+// Validate checks that all power draw values are non-negative and BusyWatts >= IdleWatts.
+func (p Profile) Validate() error {
+	if p.IdleWatts < 0 || p.BusyWatts < 0 || p.BootWatts < 0 || p.DrainWatts < 0 || p.StandbyWatts < 0 {
+		return fmt.Errorf("power watts must be >= 0")
+	}
+	if p.BusyWatts < p.IdleWatts {
+		return fmt.Errorf("busy_watts (%v) must be >= idle_watts (%v)", p.BusyWatts, p.IdleWatts)
+	}
+	return nil
 }
 
 // Meter owns electrical energy accounting for a SINGLE node.

@@ -35,6 +35,12 @@ const OFFLOADING_CACHE_VALIDITY = "offloading.cache.validity"
 // local CPU architecture (optional; auto-detected otherwise)
 const NODE_ARCHITECTURE = "node.architecture"
 
+// relative capacity weight for weighted consistent hashing and quota accounting (default 1)
+const NODE_WEIGHT = "node.weight"
+
+// optional flavor name identifying the node size profile within its ring
+const NODE_FLAVOR = "node.flavor"
+
 // maximum time (seconds) to wait for in-flight requests during graceful drain
 const NODE_DRAIN_TIMEOUT_S = "node.drain.timeout"
 

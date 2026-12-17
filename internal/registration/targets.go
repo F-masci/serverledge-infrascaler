@@ -26,10 +26,12 @@ type registrationTarget interface {
 // workerRegistrationTarget registers a standard Serverledge execution node.
 type workerRegistrationTarget struct{}
 
-// configure sets the HTTP API and UDP status ports for a worker node.
+// configure sets the HTTP API, UDP status ports, and optional capacity weight/flavor for a worker node.
 func (workerRegistrationTarget) configure(reg *NodeRegistration) {
 	reg.APIPort = config.GetInt(config.API_PORT, 1323)
 	reg.UDPPort = config.GetInt(config.LISTEN_UDP_PORT, 9876)
+	reg.Weight = config.GetInt(config.NODE_WEIGHT, 1)
+	reg.Flavor = strings.TrimSpace(config.GetString(config.NODE_FLAVOR, "default"))
 }
 
 // etcdKey returns registry/<area>/<tag>/<key> for a worker node.
