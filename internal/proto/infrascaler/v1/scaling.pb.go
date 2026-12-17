@@ -449,7 +449,9 @@ type ScalingCommand struct {
 	StateVersion int64                  `protobuf:"varint,5,opt,name=state_version,json=stateVersion,proto3" json:"state_version,omitempty"`
 	IssuedAtS    float64                `protobuf:"fixed64,6,opt,name=issued_at_s,json=issuedAtS,proto3" json:"issued_at_s,omitempty"`
 	// Optional command expiration timestamp in epoch seconds (0 = no deadline).
-	DeadlineS     float64 `protobuf:"fixed64,7,opt,name=deadline_s,json=deadlineS,proto3" json:"deadline_s,omitempty"`
+	DeadlineS float64 `protobuf:"fixed64,7,opt,name=deadline_s,json=deadlineS,proto3" json:"deadline_s,omitempty"`
+	// Number of nodes to scale in this command (<= 1 defaults to 1).
+	Count         int32 `protobuf:"varint,8,opt,name=count,proto3" json:"count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -529,6 +531,13 @@ func (x *ScalingCommand) GetIssuedAtS() float64 {
 func (x *ScalingCommand) GetDeadlineS() float64 {
 	if x != nil {
 		return x.DeadlineS
+	}
+	return 0
+}
+
+func (x *ScalingCommand) GetCount() int32 {
+	if x != nil {
+		return x.Count
 	}
 	return 0
 }
@@ -736,7 +745,7 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x12pending_operations\x18\x16 \x01(\x05R\x11pendingOperations\x12,\n" +
 	"\x12mab_selected_share\x18\x17 \x01(\x01R\x10mabSelectedShare\x12*\n" +
 	"\x11mab_fallback_rate\x18\x18 \x01(\x01R\x0fmabFallbackRate\x12/\n" +
-	"\x14mab_fallback_in_rate\x18\x19 \x01(\x01R\x11mabFallbackInRate\"\x88\x02\n" +
+	"\x14mab_fallback_in_rate\x18\x19 \x01(\x01R\x11mabFallbackInRate\"\x9e\x02\n" +
 	"\x0eScalingCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1f\n" +
@@ -747,7 +756,8 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\rstate_version\x18\x05 \x01(\x03R\fstateVersion\x12\x1e\n" +
 	"\vissued_at_s\x18\x06 \x01(\x01R\tissuedAtS\x12\x1d\n" +
 	"\n" +
-	"deadline_s\x18\a \x01(\x01R\tdeadlineS\"\x99\x02\n" +
+	"deadline_s\x18\a \x01(\x01R\tdeadlineS\x12\x14\n" +
+	"\x05count\x18\b \x01(\x05R\x05count\"\x99\x02\n" +
 	"\rScalingResult\x128\n" +
 	"\acommand\x18\x01 \x01(\v2\x1e.infrascaler.v1.ScalingCommandR\acommand\x128\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2\x1e.infrascaler.v1.CommandOutcomeR\aoutcome\x12\x1b\n" +

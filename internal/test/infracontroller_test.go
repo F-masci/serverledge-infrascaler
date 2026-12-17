@@ -1146,3 +1146,137 @@ func TestInfraControllerWakeRingRPC(t *testing.T) {
 		t.Fatalf("expected exactly 1 provisioned node, got %d", got)
 	}
 }
+
+func TestInfraControllerMultiNodeCountWithCooldownAndStandby(t *testing.T) {
+	// 1. Multi-node SCALE_IN (count=3) with Cooldown=30s and MaxStandbyNodes=1:
+	//    all 3 nodes must drain in one command (1 suspended to STANDBY, 2 terminated),
+	//    and a follow-up command immediately after must be rejected by cooldown.
+	area := fmt.Sprintf("IC-MULTI-%d", time.Now().UnixNano())
+	for i := 1; i <= 4; i++ {
+		publishTestPeer(t, area, fmt.Sprintf("node-m-%d", i), "amd64", "amd64", fmt.Sprintf("127.0.0.1:%d", 19300+i), 0)
+	}
+	sp := &fakeStandbyProvider{
+		fakeNodeProvider: fakeNodeProvider{
+			onTerminate: func(ref provider.NodeRef) error {
+				deleteEtcdTestKey(fmt.Sprintf("registry/%s/amd64/%s", area, ref.NodeName))
+				return nil
+			},
+		},
+		onResume: func(ref provider.NodeRef) {
+			publishTestPeer(t, area, ref.NodeName, "amd64", "amd64", "127.0.0.1:19301", 0)
+		},
+	}
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          5,
+		Cooldown:          30 * time.Second,
+		StandbyEnabled:    true,
+		MaxStandbyNodes:   1,
+		BootTimeout:       2 * time.Second,
+		DrainTimeout:      time.Second,
+		DrainPollInterval: 20 * time.Millisecond,
+	}, sp)
+	if err != nil {
+		t.Fatalf("NewController failed: %v", err)
+	}
+	t.Cleanup(ctrl.Close)
+	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
+		t.Fatalf("SyncInitialNodes failed: %v", err)
+	}
+	client := startTestInfraGRPCServer(t, ctrl)
+
+	resIn, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "multi-in-3",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+		Count:     3,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(multi-in-3) failed: %v", err)
+	}
+	if resIn.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED for count=3 scale-in, got %v (%s)", resIn.Outcome, resIn.GetReason())
+	}
+	if names := strings.Split(resIn.GetNodeName(), ","); len(names) != 3 {
+		t.Fatalf("expected 3 comma-separated node names, got %q", resIn.GetNodeName())
+	}
+	waitForInfraCommandOutcome(t, client, "multi-in-3", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+
+	if sp.suspended.Load() != 1 || len(sp.TerminatedNames()) != 2 {
+		t.Fatalf("expected 1 suspended (MaxStandbyNodes=1) and 2 terminated, got suspended=%d terminated=%d",
+			sp.suspended.Load(), len(sp.TerminatedNames()))
+	}
+	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64"})
+	if err != nil {
+		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obs.ReadyNodes != 1 || obs.StandbyNodes != 1 {
+		t.Fatalf("expected ready=1 standby=1 after count=3 scale-in, got ready=%d standby=%d",
+			obs.ReadyNodes, obs.StandbyNodes)
+	}
+
+	// Immediate follow-up command must still be blocked by Cooldown=30s.
+	blocked, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "multi-in-blocked",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+		Count:     1,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(blocked) returned RPC error: %v", err)
+	}
+	if blocked.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED {
+		t.Fatalf("expected REJECTED due to cooldown, got %v", blocked.Outcome)
+	}
+
+	// 2. Multi-node SCALE_OUT (count=3) with Cooldown=30s: all 3 new nodes boot in one command.
+	area2 := fmt.Sprintf("IC-MULTI-OUT-%d", time.Now().UnixNano())
+	var provCount atomic.Int32
+	fpOut := &fakeNodeProvider{
+		onProvision: func(spec provider.ProvisionSpec) (provider.NodeRef, error) {
+			idx := provCount.Add(1)
+			publishTestPeer(t, area2, spec.NodeName, "amd64", "amd64", fmt.Sprintf("127.0.0.1:%d", 19400+idx), 0)
+			return provider.NodeRef{NodeName: spec.NodeName, ProviderID: "p-" + spec.NodeName}, nil
+		},
+	}
+	ctrlOut, err := infracontroller.NewController(infracontroller.Config{
+		Area:              area2,
+		RingID:            "amd64",
+		Arch:              "amd64",
+		MinNodes:          0,
+		MaxNodes:          4,
+		Cooldown:          30 * time.Second,
+		BootTimeout:       2 * time.Second,
+		DrainPollInterval: 20 * time.Millisecond,
+	}, fpOut)
+	if err != nil {
+		t.Fatalf("NewController(out) failed: %v", err)
+	}
+	t.Cleanup(ctrlOut.Close)
+	clientOut := startTestInfraGRPCServer(t, ctrlOut)
+
+	resOut, err := clientOut.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "multi-out-3",
+		RingId:    "amd64",
+		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+		Count:     3,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScalingCommand(multi-out-3) failed: %v", err)
+	}
+	if resOut.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+		t.Fatalf("expected ACCEPTED for count=3 scale-out, got %v (%s)", resOut.Outcome, resOut.GetReason())
+	}
+	waitForInfraCommandOutcome(t, clientOut, "multi-out-3", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+
+	obsOut, err := clientOut.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64"})
+	if err != nil {
+		t.Fatalf("ObserveRing(out) failed: %v", err)
+	}
+	if obsOut.ReadyNodes != 3 || provCount.Load() != 3 {
+		t.Fatalf("expected 3 ready/provisioned nodes, got ready=%d provisioned=%d", obsOut.ReadyNodes, provCount.Load())
+	}
+}

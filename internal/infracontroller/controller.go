@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,7 @@ type managedNode struct {
 	ProvisionStartedAt time.Time
 	ReadyAt            time.Time
 	DrainStartedAt     time.Time
+	SuspendOnDrain     bool
 	StandbyStartedAt   time.Time
 	standbyTimer       *time.Timer
 	TotalCPUs          float64
@@ -52,6 +54,15 @@ type managedNode struct {
 	LastCPUUtil        float64
 	LastMemUtil        float64
 	LastInFlight       int64
+}
+
+// commandBatchState tracks completion across 1..N concurrent node operations belonging to one ScalingCommand.
+type commandBatchState struct {
+	pending   int
+	succeeded int
+	failed    int
+	firstErr  string
+	multiNode bool
 }
 
 // Controller manages scaling, lifecycle transitions, quotas, idempotent command
@@ -66,10 +77,11 @@ type Controller struct {
 	costTracker     *cost.Tracker
 	httpClient      *http.Client
 
-	nodes         map[string]*managedNode
-	commands      map[string]*infrascalerv1.ScalingResult
-	lastTelemetry lb.RingTelemetrySnapshot
-	stateVersion  int64
+	nodes          map[string]*managedNode
+	commands       map[string]*infrascalerv1.ScalingResult
+	commandBatches map[string]*commandBatchState
+	lastTelemetry  lb.RingTelemetrySnapshot
+	stateVersion   int64
 
 	lastTransitionAt time.Time
 	nextNodeSeq      uint64
@@ -118,6 +130,7 @@ func NewController(cfg Config, nodeProvider provider.NodeProvider) (*Controller,
 		httpClient:      &http.Client{Timeout: defaultHTTPTimeout},
 		nodes:           make(map[string]*managedNode),
 		commands:        make(map[string]*infrascalerv1.ScalingResult),
+		commandBatches:  make(map[string]*commandBatchState),
 		bgCtx:           bgCtx,
 		bgCancel:        bgCancel,
 	}, nil
@@ -254,7 +267,8 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		if !c.canScaleOutLocked() {
 			return c.storeRejectedLocked(cmdCopy, "no remaining quota"), nil
 		}
-		return cloneResult(c.startScaleOutLocked(cmdCopy, now, true)), nil
+		requested := max(1, int(cmdCopy.Count))
+		return cloneResult(c.startScaleOutBatchLocked(cmdCopy, requested, now, true)), nil
 
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN:
 		if !c.cooldownReadyLocked(now) {
@@ -263,11 +277,8 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		if !c.canScaleInLocked() {
 			return c.storeRejectedLocked(cmdCopy, "pool is already at min_nodes"), nil
 		}
-		candidate := c.selectScaleInCandidateLocked()
-		if candidate == nil {
-			return c.storeRejectedLocked(cmdCopy, "no eligible ready node for scale-in"), nil
-		}
-		return cloneResult(c.startScaleInLocked(cmdCopy, candidate, now)), nil
+		requested := max(1, int(cmdCopy.Count))
+		return cloneResult(c.startScaleInBatchLocked(cmdCopy, requested, now)), nil
 
 	default:
 		return c.storeRejectedLocked(cmdCopy, fmt.Sprintf("unsupported scaling action: %v", cmdCopy.Action)), nil
@@ -312,8 +323,9 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 		CommandId: fmt.Sprintf("wake-%s-%d", c.cfg.RingID, now.UnixNano()),
 		RingId:    c.cfg.RingID,
 		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
+		Count:     1,
 	}
-	return cloneResult(c.startScaleOutLocked(cmd, now, false)), nil
+	return cloneResult(c.startScaleOutBatchLocked(cmd, 1, now, false)), nil
 }
 
 // GetCommandStatus returns the latest recorded ScalingResult for commandID, if known.
@@ -327,7 +339,24 @@ func (c *Controller) GetCommandStatus(commandID string) (*infrascalerv1.ScalingR
 	return cloneResult(res), true
 }
 
-// updateCommandOutcome updates the stored ScalingResult for commandID in place.
+// registerCommandLocked stores an ACCEPTED receipt for cmd and initializes its batch completion tracker.
+func (c *Controller) registerCommandLocked(cmd *infrascalerv1.ScalingCommand, nodeNames []string) *infrascalerv1.ScalingResult {
+	joined := strings.Join(nodeNames, ",")
+	res := &infrascalerv1.ScalingResult{
+		Command:  cmd,
+		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
+		NodeName: &joined,
+	}
+	c.commands[cmd.CommandId] = res
+	c.commandBatches[cmd.CommandId] = &commandBatchState{
+		pending:   len(nodeNames),
+		multiNode: len(nodeNames) > 1,
+	}
+	return res
+}
+
+// updateCommandOutcome updates the stored ScalingResult for commandID in place,
+// aggregating completion across all sub-operations when a command targets multiple nodes.
 func (c *Controller) updateCommandOutcome(commandID string, outcome infrascalerv1.CommandOutcome, reason, nodeName string, terminal bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -336,19 +365,63 @@ func (c *Controller) updateCommandOutcome(commandID string, outcome infrascalerv
 	if !ok {
 		return
 	}
-	res.Outcome = outcome
-	if reason != "" {
-		r := reason
-		res.Reason = &r
+	batch, hasBatch := c.commandBatches[commandID]
+	if !terminal {
+		if res.Outcome == infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED {
+			res.Outcome = outcome
+		}
+		if reason != "" {
+			r := reason
+			res.Reason = &r
+		}
+		if nodeName != "" && (!hasBatch || !batch.multiNode) {
+			n := nodeName
+			res.NodeName = &n
+		}
+		return
 	}
-	if nodeName != "" {
-		n := nodeName
-		res.NodeName = &n
+
+	if hasBatch {
+		batch.pending--
+		if outcome == infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED {
+			batch.failed++
+			if batch.firstErr == "" {
+				batch.firstErr = reason
+			}
+		} else {
+			batch.succeeded++
+		}
+		if batch.pending > 0 {
+			return
+		}
+		delete(c.commandBatches, commandID)
+		if batch.succeeded > 0 {
+			res.Outcome = infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED
+			if batch.failed > 0 && batch.firstErr != "" {
+				r := batch.firstErr
+				res.Reason = &r
+			}
+		} else {
+			res.Outcome = infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED
+			if batch.firstErr != "" {
+				r := batch.firstErr
+				res.Reason = &r
+			}
+		}
+	} else {
+		res.Outcome = outcome
+		if reason != "" {
+			r := reason
+			res.Reason = &r
+		}
+		if nodeName != "" {
+			n := nodeName
+			res.NodeName = &n
+		}
 	}
-	if terminal {
-		completedAt := float64(time.Now().UnixNano()) / 1e9
-		res.CompletedAtS = &completedAt
-	}
+
+	completedAt := float64(time.Now().UnixNano()) / 1e9
+	res.CompletedAtS = &completedAt
 }
 
 // storeRejectedLocked records and returns a REJECTED ScalingResult with reason.

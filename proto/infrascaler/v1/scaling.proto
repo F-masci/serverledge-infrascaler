@@ -90,6 +90,8 @@ message ScalingCommand {
   double issued_at_s = 6;
   // Optional command expiration timestamp in epoch seconds (0 = no deadline).
   double deadline_s = 7;
+  // Number of nodes to scale in this command (<= 1 defaults to 1).
+  int32 count = 8;
 }
 
 // ScalingResult is the receipt or terminal outcome of a ScalingCommand.

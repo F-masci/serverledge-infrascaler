@@ -21,62 +21,87 @@ func (c *Controller) canScaleInLocked() bool {
 }
 
 // shouldSuspendOnScaleInLocked decides whether a drained node should be suspended into STANDBY
-// instead of terminated, respecting MaxStandbyNodes in capacity units.
+// instead of terminated, respecting MaxStandbyNodes in capacity units (including concurrent drains).
 func (c *Controller) shouldSuspendOnScaleInLocked(candidate *managedNode) bool {
 	if c.standbyProvider == nil {
 		return false
 	}
 	_, _, _, standbyCap := c.countsLocked()
-	futureStandbyCap := standbyCap + candidate.Flavor.Weight
+	pendingStandbyCap := 0
+	for _, n := range c.nodes {
+		if n.State == NodeStateDraining && n.SuspendOnDrain {
+			pendingStandbyCap += n.Flavor.Weight
+		}
+	}
+	futureStandbyCap := standbyCap + pendingStandbyCap + candidate.Flavor.Weight
 	return futureStandbyCap <= c.cfg.MaxStandbyNodes
 }
 
-// startScaleInLocked chooses whether to suspend candidate into STANDBY or terminate it after drain.
-func (c *Controller) startScaleInLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time) *infrascalerv1.ScalingResult {
+// startScaleInBatchLocked drains and suspends/terminates up to requested READY nodes
+// under a single command receipt, applying cooldown only once for the batch.
+func (c *Controller) startScaleInBatchLocked(cmd *infrascalerv1.ScalingCommand, requested int, now time.Time) *infrascalerv1.ScalingResult {
+	nodeNames := make([]string, 0, requested)
+	launchers := make([]func(), 0, requested)
+
+	for i := 0; i < requested; i++ {
+		if !c.canScaleInLocked() {
+			break
+		}
+		candidate := c.selectScaleInCandidateLocked()
+		if candidate == nil {
+			break
+		}
+		nodeName, launch := c.prepareScaleInNodeLocked(cmd, candidate, now, i == 0)
+		nodeNames = append(nodeNames, nodeName)
+		launchers = append(launchers, launch)
+	}
+	if len(nodeNames) == 0 {
+		return c.storeRejectedLocked(cmd, "no eligible ready node for scale-in")
+	}
+
+	res := c.registerCommandLocked(cmd, nodeNames)
+	for _, launch := range launchers {
+		c.wg.Add(1)
+		go launch()
+	}
+	return res
+}
+
+// prepareScaleInNodeLocked chooses whether to suspend or terminate candidate after drain
+// and returns its node name and async runner.
+func (c *Controller) prepareScaleInNodeLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time, updateCooldown bool) (string, func()) {
 	if c.shouldSuspendOnScaleInLocked(candidate) {
-		return c.startSuspendNodeLocked(cmd, candidate, now)
+		return c.prepareSuspendNodeLocked(cmd, candidate, now, updateCooldown)
 	}
-	return c.startTerminateNodeLocked(cmd, candidate, now)
+	return c.prepareTerminateNodeLocked(cmd, candidate, now, updateCooldown)
 }
 
-// startSuspendNodeLocked transitions candidate to DRAINING and launches drain + STANDBY suspension.
-func (c *Controller) startSuspendNodeLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time) *infrascalerv1.ScalingResult {
+// prepareSuspendNodeLocked transitions candidate to DRAINING (marked for STANDBY) and returns its async runner.
+func (c *Controller) prepareSuspendNodeLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time, updateCooldown bool) (string, func()) {
 	candidate.State = NodeStateDraining
 	candidate.DrainStartedAt = now
-	nodeRef := candidate.Ref
-	c.lastTransitionAt = now
+	candidate.SuspendOnDrain = true
+	if updateCooldown {
+		c.lastTransitionAt = now
+	}
 	c.stateVersion++
 
-	selectedName := nodeRef.NodeName
-	res := &infrascalerv1.ScalingResult{
-		Command:  cmd,
-		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
-		NodeName: &selectedName,
-	}
-	c.commands[cmd.CommandId] = res
-	c.wg.Add(1)
-	go c.runSuspendNode(cmd, nodeRef)
-	return res
+	nodeRef := candidate.Ref
+	return nodeRef.NodeName, func() { c.runSuspendNode(cmd, nodeRef) }
 }
 
-// startTerminateNodeLocked transitions candidate to DRAINING and launches drain + termination.
-func (c *Controller) startTerminateNodeLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time) *infrascalerv1.ScalingResult {
+// prepareTerminateNodeLocked transitions candidate to DRAINING (marked for termination) and returns its async runner.
+func (c *Controller) prepareTerminateNodeLocked(cmd *infrascalerv1.ScalingCommand, candidate *managedNode, now time.Time, updateCooldown bool) (string, func()) {
 	candidate.State = NodeStateDraining
 	candidate.DrainStartedAt = now
-	nodeRef := candidate.Ref
-	c.lastTransitionAt = now
+	candidate.SuspendOnDrain = false
+	if updateCooldown {
+		c.lastTransitionAt = now
+	}
 	c.stateVersion++
 
-	selectedName := nodeRef.NodeName
-	res := &infrascalerv1.ScalingResult{
-		Command:  cmd,
-		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
-		NodeName: &selectedName,
-	}
-	c.commands[cmd.CommandId] = res
-	c.wg.Add(1)
-	go c.runTerminateNode(cmd, nodeRef)
-	return res
+	nodeRef := candidate.Ref
+	return nodeRef.NodeName, func() { c.runTerminateNode(cmd, nodeRef) }
 }
 
 // runSuspendNode drains ref and suspends it into STANDBY (falling back to termination if suspend fails).
@@ -100,6 +125,7 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 	c.advanceMetersLocked(now)
 	if n, ok := c.nodes[ref.NodeName]; ok {
 		n.State = NodeStateStandby
+		n.SuspendOnDrain = false
 		n.StandbyStartedAt = now
 		n.LastCPUUtil = 0
 		n.LastMemUtil = 0
