@@ -3,8 +3,8 @@ package infracontroller
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
@@ -46,8 +46,16 @@ func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand,
 		launchers = append(launchers, launch)
 	}
 	if len(nodeNames) == 0 {
+		c.logger.Debug("scale-out rejected", "cmd_id", cmd.CommandId, "reason", "no flavor fits remaining quota")
 		return c.storeRejectedLocked(cmd, "no flavor fits remaining quota")
 	}
+
+	c.logger.Info("scale-out accepted",
+		"cmd_id", cmd.CommandId,
+		"requested", requested,
+		"scheduled", len(nodeNames),
+		"nodes", strings.Join(nodeNames, ","),
+	)
 
 	res := c.registerCommandLocked(cmd, nodeNames)
 	for _, launch := range launchers {
@@ -90,6 +98,7 @@ func (c *Controller) prepareResumeNodeLocked(cmd *infrascalerv1.ScalingCommand, 
 	c.stateVersion++
 
 	ref := candidate.Ref
+	c.logger.Debug("scheduled standby node resume", "cmd_id", cmd.CommandId, "node", ref.NodeName, "flavor", candidate.Flavor.Name)
 	return ref.NodeName, func() { c.runResumeNode(cmd, ref) }
 }
 
@@ -110,12 +119,21 @@ func (c *Controller) prepareProvisionNodeLocked(cmd *infrascalerv1.ScalingComman
 	}
 	c.stateVersion++
 
+	c.logger.Debug("scheduled cold node provision",
+		"cmd_id", cmd.CommandId,
+		"node", nodeName,
+		"flavor", f.Name,
+		"cpus", f.CPUs,
+		"memory_mb", f.MemoryMB,
+		"weight", f.Weight,
+	)
 	return nodeName, func() { c.runScaleOut(cmd, nodeName, f) }
 }
 
 // runScaleOut executes the asynchronous provisioning workflow for a single node.
 func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName string, f flavor.NodeFlavor) {
 	defer c.wg.Done()
+	startedAt := time.Now()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_IN_PROGRESS, "", nodeName, false)
 
@@ -134,9 +152,10 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 		EtcdAddress: c.cfg.EtcdAddress,
 	}
 
+	c.logger.Debug("provisioning node via provider", "cmd_id", cmd.CommandId, "node", nodeName, "flavor", f.Name)
 	ref, err := c.provider.ProvisionNode(bootCtx, spec)
 	if err != nil {
-		log.Printf("[InfraController][%s] scale-out provision failed for %s: %v", c.cfg.RingID, nodeName, err)
+		c.logger.Error("scale-out provision failed", "cmd_id", cmd.CommandId, "node", nodeName, "err", err)
 		c.removeNodeAndMarkFailed(cmd.CommandId, nodeName, fmt.Sprintf("provision failed: %v", err))
 		return
 	}
@@ -154,9 +173,16 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	}
 	c.mu.Unlock()
 
+	c.logger.Debug("node provisioned; waiting for etcd registration",
+		"cmd_id", cmd.CommandId,
+		"node", nodeName,
+		"provider_id", ref.ProviderID,
+		"boot_timeout", c.cfg.BootTimeout,
+	)
+
 	apiURL, err := c.waitForNodeRegistration(bootCtx, nodeName)
 	if err != nil {
-		log.Printf("[InfraController][%s] scale-out boot timeout/error for %s: %v", c.cfg.RingID, nodeName, err)
+		c.logger.Error("scale-out boot timeout/error", "cmd_id", cmd.CommandId, "node", nodeName, "elapsed", time.Since(startedAt), "err", err)
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = c.provider.TerminateNode(cleanupCtx, ref)
 		cleanupCancel()
@@ -165,20 +191,28 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	}
 
 	c.promoteNodeReady(cmd.CommandId, nodeName, apiURL)
-	log.Printf("[InfraController][%s] scale-out completed for node %s (%s)", c.cfg.RingID, nodeName, apiURL)
+	c.logger.Info("scale-out completed",
+		"cmd_id", cmd.CommandId,
+		"node", nodeName,
+		"flavor", f.Name,
+		"api_url", apiURL,
+		"duration", time.Since(startedAt),
+	)
 }
 
 // runResumeNode executes the fast-resume workflow for a STANDBY node.
 func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provider.NodeRef) {
 	defer c.wg.Done()
+	startedAt := time.Now()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_IN_PROGRESS, "", ref.NodeName, false)
 
 	bootCtx, cancel := context.WithTimeout(c.bgCtx, c.cfg.BootTimeout)
 	defer cancel()
 
+	c.logger.Debug("resuming standby node", "cmd_id", cmd.CommandId, "node", ref.NodeName, "provider_id", ref.ProviderID)
 	if err := c.standbyProvider.ResumeNode(bootCtx, ref); err != nil {
-		log.Printf("[InfraController][%s] standby resume failed for %s: %v", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Error("standby resume failed", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = c.provider.TerminateNode(cleanupCtx, ref)
 		cleanupCancel()
@@ -188,13 +222,13 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 
 	if ref.APIURL != "" {
 		if err := c.triggerNodeResume(bootCtx, ref.APIURL); err != nil {
-			log.Printf("[InfraController][%s] POST /resume warning for %s: %v", c.cfg.RingID, ref.NodeName, err)
+			c.logger.Warn("POST /resume failed after unpause", "cmd_id", cmd.CommandId, "node", ref.NodeName, "api_url", ref.APIURL, "err", err)
 		}
 	}
 
 	apiURL, err := c.waitForNodeRegistration(bootCtx, ref.NodeName)
 	if err != nil {
-		log.Printf("[InfraController][%s] standby resume registration timeout/error for %s: %v", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Error("standby resume registration timeout/error", "cmd_id", cmd.CommandId, "node", ref.NodeName, "elapsed", time.Since(startedAt), "err", err)
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = c.provider.TerminateNode(cleanupCtx, ref)
 		cleanupCancel()
@@ -203,7 +237,12 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 	}
 
 	c.promoteNodeReady(cmd.CommandId, ref.NodeName, apiURL)
-	log.Printf("[InfraController][%s] standby resume completed for node %s (%s)", c.cfg.RingID, ref.NodeName, apiURL)
+	c.logger.Info("standby resume completed",
+		"cmd_id", cmd.CommandId,
+		"node", ref.NodeName,
+		"api_url", apiURL,
+		"duration", time.Since(startedAt),
+	)
 }
 
 // triggerNodeResume calls POST /resume on an unpaused worker with brief retries so it

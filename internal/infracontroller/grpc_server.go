@@ -2,6 +2,9 @@ package infracontroller
 
 import (
 	"context"
+	"log/slog"
+	"path"
+	"time"
 
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"google.golang.org/grpc"
@@ -23,6 +26,31 @@ func NewGRPCServer(controller *Controller) *GRPCServer {
 // RegisterGRPCService registers the InfraControllerService on an existing gRPC server.
 func RegisterGRPCService(srv *grpc.Server, controller *Controller) {
 	infrascalerv1.RegisterInfraControllerServiceServer(srv, NewGRPCServer(controller))
+}
+
+// LoggingUnaryInterceptor returns a gRPC unary server interceptor that logs RPC completions at DEBUG
+// and RPC errors at WARN (client/expected errors) or ERROR (internal errors).
+func LoggingUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		startedAt := time.Now()
+		resp, err := handler(ctx, req)
+		elapsed := time.Since(startedAt)
+		method := path.Base(info.FullMethod)
+
+		if err == nil {
+			logger.Debug("gRPC call handled", "method", method, "code", codes.OK.String(), "duration", elapsed)
+			return resp, nil
+		}
+
+		st := status.Convert(err)
+		switch st.Code() {
+		case codes.InvalidArgument, codes.NotFound, codes.Canceled, codes.DeadlineExceeded:
+			logger.Warn("gRPC call failed", "method", method, "code", st.Code().String(), "duration", elapsed, "err", st.Message())
+		default:
+			logger.Error("gRPC call error", "method", method, "code", st.Code().String(), "duration", elapsed, "err", st.Message())
+		}
+		return resp, err
+	}
 }
 
 // ObserveRing handles the ObserveRing RPC and returns the current RingObservation.

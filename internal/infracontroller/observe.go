@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +20,7 @@ import (
 // 2. Load Balancer per-ring traffic telemetry
 // 3. Local lifecycle state
 func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.ObserveRingRequest) (*infrascalerv1.RingObservation, error) {
+	startedAt := time.Now()
 	resetInterval := false
 	if req != nil {
 		if req.RingId != "" && req.RingId != c.cfg.RingID {
@@ -31,7 +31,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 
 	// Refresh known node endpoints from discovery without holding the controller mutex during I/O.
 	if err := c.SyncInitialNodes(ctx); err != nil {
-		log.Printf("[InfraController][%s] discovery sync warning during ObserveRing: %v", c.cfg.RingID, err)
+		c.logger.Warn("discovery sync failed during observe", "err", err)
 	}
 
 	// Snapshot the list of READY node URLs to poll outside the lock.
@@ -56,7 +56,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		}
 		info, err := registration.FetchNodeStatus(ctx, c.httpClient, ref.APIURL)
 		if err != nil {
-			log.Printf("[InfraController][%s] failed to poll /status on %s: %v", c.cfg.RingID, ref.NodeName, err)
+			c.logger.Warn("failed to poll node /status", "node", ref.NodeName, "api_url", ref.APIURL, "err", err)
 			continue
 		}
 		cpuUtil := 0.0
@@ -87,7 +87,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	if c.cfg.LBBaseURL != "" {
 		fetched, err := c.fetchLBTelemetry(ctx, resetInterval)
 		if err != nil {
-			log.Printf("[InfraController][%s] failed to fetch LB telemetry: %v", c.cfg.RingID, err)
+			c.logger.Warn("failed to fetch LB telemetry", "lb_url", c.cfg.LBBaseURL, "err", err)
 		} else {
 			lbSnap = fetched
 		}
@@ -136,14 +136,28 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	// so hardware/network meters (RAPL, Kepler, billing APIs) never block controller transitions.
 	energyKWh, err := c.powerTracker.IntervalEnergyKWh(ctx, now, powerSamples, resetInterval)
 	if err != nil {
-		log.Printf("[InfraController][%s] failed to read interval energy from PowerTracker: %v", c.cfg.RingID, err)
+		c.logger.Warn("failed to read interval energy from PowerTracker", "err", err)
 		energyKWh = 0
 	}
 	allocCost, err := c.costTracker.IntervalCost(ctx, now, costSamples, resetInterval)
 	if err != nil {
-		log.Printf("[InfraController][%s] failed to read interval cost from CostTracker: %v", c.cfg.RingID, err)
+		c.logger.Warn("failed to read interval cost from CostTracker", "err", err)
 		allocCost = 0
 	}
+
+	c.logger.Debug("observe ring completed",
+		"reset", resetInterval,
+		"ready", readyCount,
+		"provisioning", provisioningCount,
+		"draining", drainingCount,
+		"standby", standbyCount,
+		"cpu_util", fmt.Sprintf("%.2f", avgCPU),
+		"mem_util", fmt.Sprintf("%.2f", avgMem),
+		"arrivals", lbSnap.RecentArrivals,
+		"rejections", lbSnap.IntervalRejections,
+		"energy_kwh", fmt.Sprintf("%.5f", energyKWh),
+		"duration", time.Since(startedAt),
+	)
 
 	return &infrascalerv1.RingObservation{
 		RingId:                 c.cfg.RingID,

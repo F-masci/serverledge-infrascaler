@@ -3,7 +3,7 @@ package infracontroller
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +14,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/protobuf/proto"
@@ -70,6 +71,7 @@ type commandBatchState struct {
 type Controller struct {
 	mu              sync.Mutex
 	cfg             Config
+	logger          *slog.Logger
 	provider        provider.NodeProvider
 	standbyProvider provider.StandbyNodeProvider
 	flavorSelector  flavor.Selector
@@ -110,18 +112,27 @@ func NewController(cfg Config, nodeProvider provider.NodeProvider) (*Controller,
 		costTracker = cost.NewTracker(nil)
 	}
 
+	baseLogger := cfg.Logger
+	if baseLogger == nil {
+		baseLogger = logging.L()
+	}
+	logger := baseLogger.With("ring", cfg.RingID)
+
 	var standbyProvider provider.StandbyNodeProvider
 	if cfg.StandbyEnabled {
 		if sp, ok := nodeProvider.(provider.StandbyNodeProvider); ok {
 			standbyProvider = sp
 		} else {
-			log.Printf("[InfraController][%s] standby enabled in config, but provider %T does not implement StandbyNodeProvider; standby disabled", cfg.RingID, nodeProvider)
+			logger.Warn("standby enabled in config, but provider does not implement StandbyNodeProvider; standby disabled",
+				"provider", fmt.Sprintf("%T", nodeProvider),
+			)
 		}
 	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Controller{
 		cfg:             cfg,
+		logger:          logger,
 		provider:        nodeProvider,
 		standbyProvider: standbyProvider,
 		flavorSelector:  cfg.FlavorSelector,
@@ -138,6 +149,7 @@ func NewController(cfg Config, nodeProvider provider.NodeProvider) (*Controller,
 
 // Close cancels background scaling goroutines, stops standby timers, and waits for them to finish.
 func (c *Controller) Close() {
+	c.logger.Debug("closing controller and waiting for background tasks")
 	c.mu.Lock()
 	for _, n := range c.nodes {
 		if n.standbyTimer != nil {
@@ -148,6 +160,7 @@ func (c *Controller) Close() {
 	c.mu.Unlock()
 	c.bgCancel()
 	c.wg.Wait()
+	c.logger.Debug("controller closed")
 }
 
 // SyncInitialNodes discovers already-registered worker nodes in etcd for this ring
@@ -164,11 +177,13 @@ func (c *Controller) SyncInitialNodes(_ context.Context) error {
 
 	c.advanceMetersLocked(now)
 	changed := false
+	imported := 0
 	for _, n := range discovered {
 		apiURL := n.APIUrl()
 		if existing, ok := c.nodes[n.Key]; ok {
 			// Refresh endpoint URL if it changed while keeping the tracked lifecycle state.
-			if apiURL != "" {
+			if apiURL != "" && existing.Ref.APIURL != apiURL {
+				c.logger.Debug("refreshed node endpoint from etcd", "node", n.Key, "api_url", apiURL)
 				existing.Ref.APIURL = apiURL
 			}
 			continue
@@ -187,9 +202,19 @@ func (c *Controller) SyncInitialNodes(_ context.Context) error {
 		}
 		c.registerFlavorMetersLocked(n.Key, flavor)
 		changed = true
+		imported++
+		c.logger.Info("discovered existing node from etcd",
+			"node", n.Key,
+			"api_url", apiURL,
+			"flavor", flavor.Name,
+			"cpus", flavor.CPUs,
+			"memory_mb", flavor.MemoryMB,
+		)
 	}
 	if changed {
 		c.stateVersion++
+	} else {
+		c.logger.Debug("etcd discovery sync checked", "discovered", len(discovered), "imported", imported)
 	}
 	return nil
 }
@@ -234,16 +259,23 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 
 	// Idempotency check: a retried command_id returns its existing receipt/status without re-executing.
 	if existing, ok := c.commands[cmdCopy.CommandId]; ok {
+		c.logger.Debug("duplicate scaling command; returning cached result",
+			"cmd_id", cmdCopy.CommandId,
+			"outcome", existing.Outcome.String(),
+		)
 		return cloneResult(existing), nil
 	}
 
 	// Reject commands addressed to a different ring rather than silently applying them here.
 	if cmdCopy.RingId != "" && cmdCopy.RingId != c.cfg.RingID {
-		return c.storeRejectedLocked(cmdCopy, fmt.Sprintf("ring mismatch: got %q, controller manages %q", cmdCopy.RingId, c.cfg.RingID)), nil
+		reason := fmt.Sprintf("ring mismatch: got %q, controller manages %q", cmdCopy.RingId, c.cfg.RingID)
+		c.logger.Warn("scaling command rejected", "cmd_id", cmdCopy.CommandId, "reason", reason)
+		return c.storeRejectedLocked(cmdCopy, reason), nil
 	}
 
 	// Reject commands whose explicit deadline has already passed.
 	if cmdCopy.DeadlineS > 0 && float64(now.UnixNano())/1e9 > cmdCopy.DeadlineS {
+		c.logger.Warn("scaling command rejected", "cmd_id", cmdCopy.CommandId, "reason", "command deadline expired")
 		return c.storeRejectedLocked(cmdCopy, "command deadline expired"), nil
 	}
 
@@ -251,6 +283,7 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 
 	switch cmdCopy.Action {
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD:
+		c.logger.Debug("scaling command HOLD acknowledged", "cmd_id", cmdCopy.CommandId)
 		completedAt := float64(now.UnixNano()) / 1e9
 		res := &infrascalerv1.ScalingResult{
 			Command:      cmdCopy,
@@ -262,9 +295,11 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT:
 		if !c.cooldownReadyLocked(now) {
+			c.logger.Debug("scale-out rejected", "cmd_id", cmdCopy.CommandId, "reason", "cooldown active")
 			return c.storeRejectedLocked(cmdCopy, "cooldown active"), nil
 		}
 		if !c.canScaleOutLocked() {
+			c.logger.Debug("scale-out rejected", "cmd_id", cmdCopy.CommandId, "reason", "no remaining quota")
 			return c.storeRejectedLocked(cmdCopy, "no remaining quota"), nil
 		}
 		requested := max(1, int(cmdCopy.Count))
@@ -272,16 +307,20 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN:
 		if !c.cooldownReadyLocked(now) {
+			c.logger.Debug("scale-in rejected", "cmd_id", cmdCopy.CommandId, "reason", "cooldown active")
 			return c.storeRejectedLocked(cmdCopy, "cooldown active"), nil
 		}
 		if !c.canScaleInLocked() {
+			c.logger.Debug("scale-in rejected", "cmd_id", cmdCopy.CommandId, "reason", "pool is already at min_nodes")
 			return c.storeRejectedLocked(cmdCopy, "pool is already at min_nodes"), nil
 		}
 		requested := max(1, int(cmdCopy.Count))
 		return cloneResult(c.startScaleInBatchLocked(cmdCopy, requested, now)), nil
 
 	default:
-		return c.storeRejectedLocked(cmdCopy, fmt.Sprintf("unsupported scaling action: %v", cmdCopy.Action)), nil
+		reason := fmt.Sprintf("unsupported scaling action: %v", cmdCopy.Action)
+		c.logger.Warn("scaling command rejected", "cmd_id", cmdCopy.CommandId, "reason", reason)
+		return c.storeRejectedLocked(cmdCopy, reason), nil
 	}
 }
 
@@ -296,6 +335,7 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 
 	if req != nil && req.RingId != "" && req.RingId != c.cfg.RingID {
 		reason := fmt.Sprintf("ring mismatch: got %q, controller manages %q", req.RingId, c.cfg.RingID)
+		c.logger.Warn("wake-ring rejected", "reason", reason)
 		return &infrascalerv1.ScalingResult{
 			Outcome: infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED,
 			Reason:  &reason,
@@ -306,6 +346,7 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 
 	readyCount, provCount, _, _ := c.countsLocked()
 	if readyCount > 0 || provCount > 0 {
+		c.logger.Debug("wake-ring no-op; ring already active", "ready", readyCount, "provisioning", provCount)
 		completedAt := float64(now.UnixNano()) / 1e9
 		return &infrascalerv1.ScalingResult{
 			Outcome:      infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED,
@@ -314,6 +355,7 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 	}
 	if !c.canScaleOutLocked() {
 		reason := "no remaining quota"
+		c.logger.Warn("wake-ring rejected", "reason", reason)
 		return &infrascalerv1.ScalingResult{
 			Outcome: infrascalerv1.CommandOutcome_COMMAND_OUTCOME_REJECTED,
 			Reason:  &reason,
@@ -326,6 +368,7 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
 		Count:     1,
 	}
+	c.logger.Info("wake-on-demand triggered", "cmd_id", cmd.CommandId)
 	return cloneResult(c.startScaleOutBatchLocked(cmd, 1, now, true)), nil
 }
 

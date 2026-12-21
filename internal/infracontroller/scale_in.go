@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/api"
@@ -56,8 +56,16 @@ func (c *Controller) startScaleInBatchLocked(cmd *infrascalerv1.ScalingCommand, 
 		launchers = append(launchers, launch)
 	}
 	if len(nodeNames) == 0 {
+		c.logger.Debug("scale-in rejected", "cmd_id", cmd.CommandId, "reason", "no eligible ready node for scale-in")
 		return c.storeRejectedLocked(cmd, "no eligible ready node for scale-in")
 	}
+
+	c.logger.Info("scale-in accepted",
+		"cmd_id", cmd.CommandId,
+		"requested", requested,
+		"scheduled", len(nodeNames),
+		"nodes", strings.Join(nodeNames, ","),
+	)
 
 	res := c.registerCommandLocked(cmd, nodeNames)
 	for _, launch := range launchers {
@@ -87,6 +95,7 @@ func (c *Controller) prepareSuspendNodeLocked(cmd *infrascalerv1.ScalingCommand,
 	c.stateVersion++
 
 	nodeRef := candidate.Ref
+	c.logger.Debug("scheduled node suspend to standby", "cmd_id", cmd.CommandId, "node", nodeRef.NodeName, "flavor", candidate.Flavor.Name)
 	return nodeRef.NodeName, func() { c.runSuspendNode(cmd, nodeRef) }
 }
 
@@ -101,6 +110,7 @@ func (c *Controller) prepareTerminateNodeLocked(cmd *infrascalerv1.ScalingComman
 	c.stateVersion++
 
 	nodeRef := candidate.Ref
+	c.logger.Debug("scheduled node termination", "cmd_id", cmd.CommandId, "node", nodeRef.NodeName, "flavor", candidate.Flavor.Name)
 	return nodeRef.NodeName, func() { c.runTerminateNode(cmd, nodeRef) }
 }
 
@@ -115,7 +125,7 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 	err := c.standbyProvider.SuspendNode(suspCtx, ref)
 	suspCancel()
 	if err != nil {
-		log.Printf("[InfraController][%s] suspend failed for %s (%v); falling back to terminate", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Warn("suspend failed; falling back to terminate", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
 		c.terminateDrainedNode(cmd, ref)
 		return
 	}
@@ -144,7 +154,7 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 	c.mu.Unlock()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, "", ref.NodeName, true)
-	log.Printf("[InfraController][%s] scale-in suspended node %s to STANDBY", c.cfg.RingID, ref.NodeName)
+	c.logger.Info("scale-in suspended node to standby", "cmd_id", cmd.CommandId, "node", ref.NodeName, "standby_timeout", c.cfg.StandbyTimeout)
 }
 
 // expireStandbyNode terminates a node that has remained in STANDBY past StandbyTimeout.
@@ -168,7 +178,7 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 	err := c.provider.TerminateNode(termCtx, ref)
 	termCancel()
 	if err != nil {
-		log.Printf("[InfraController][%s] standby timeout terminate failed for %s: %v", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Error("standby timeout terminate failed", "node", ref.NodeName, "err", err)
 		return
 	}
 
@@ -183,7 +193,7 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 		c.powerTracker.RetireNode(c.bgCtx, now, pSample)
 		c.costTracker.RetireNode(c.bgCtx, now, cSample)
 	}
-	log.Printf("[InfraController][%s] standby timeout expired for node %s; terminated", c.cfg.RingID, ref.NodeName)
+	c.logger.Info("standby timeout expired; node terminated", "node", ref.NodeName)
 }
 
 // runTerminateNode drains ref and terminates it permanently via the configured NodeProvider.
@@ -197,10 +207,11 @@ func (c *Controller) runTerminateNode(cmd *infrascalerv1.ScalingCommand, ref pro
 
 // terminateDrainedNode terminates an already drained node, retires its meters, and releases its quota.
 func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref provider.NodeRef) {
+	startedAt := time.Now()
 	termCtx, termCancel := context.WithTimeout(c.bgCtx, 30*time.Second)
 	defer termCancel()
 	if err := c.provider.TerminateNode(termCtx, ref); err != nil {
-		log.Printf("[InfraController][%s] terminate failed for %s: %v", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Error("node terminate failed", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
 		c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED, fmt.Sprintf("terminate failed: %v", err), ref.NodeName, true)
 		return
 	}
@@ -218,19 +229,24 @@ func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref
 	}
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, "", ref.NodeName, true)
-	log.Printf("[InfraController][%s] scale-in completed for node %s", c.cfg.RingID, ref.NodeName)
+	c.logger.Info("scale-in completed; node terminated", "cmd_id", cmd.CommandId, "node", ref.NodeName, "duration", time.Since(startedAt))
 }
 
 // drainNode triggers graceful drain on ref if its HTTP API URL is known.
 func (c *Controller) drainNode(ref provider.NodeRef) {
 	if ref.APIURL == "" {
+		c.logger.Debug("skipping drain; node has no known API URL", "node", ref.NodeName)
 		return
 	}
+	startedAt := time.Now()
+	c.logger.Debug("draining node", "node", ref.NodeName, "api_url", ref.APIURL, "timeout", c.cfg.DrainTimeout)
 	drainCtx, drainCancel := context.WithTimeout(c.bgCtx, c.cfg.DrainTimeout)
 	defer drainCancel()
 	if err := c.triggerAndAwaitDrain(drainCtx, ref.APIURL); err != nil {
-		log.Printf("[InfraController][%s] drain warning for %s: %v", c.cfg.RingID, ref.NodeName, err)
+		c.logger.Warn("drain completed with warning", "node", ref.NodeName, "elapsed", time.Since(startedAt), "err", err)
+		return
 	}
+	c.logger.Debug("node drained", "node", ref.NodeName, "duration", time.Since(startedAt))
 }
 
 // triggerAndAwaitDrain sends POST /drain to apiURL and polls GET /drain until

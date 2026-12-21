@@ -3,7 +3,8 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
+	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"google.golang.org/grpc"
@@ -134,7 +136,36 @@ func main() {
 	flag.IntVar(&fcFirstOctet, "fc-first-octet", 10, "starting last IPv4 octet allocated to microVMs")
 	flag.StringVar(&fcTapPrefix, "fc-tap-prefix", "tap-sl", "prefix of pre-created host TAP interfaces (e.g. tap-sl0, tap-sl1...)")
 	flag.Int64Var(&fcMemOverheadMB, "fc-mem-overhead-mb", 256, "extra guest RAM (MB) reserved for Linux + dockerd inside each microVM")
+
+	logCfg := logging.DefaultConfig("ic")
+	logging.RegisterFlags(flag.CommandLine, &logCfg)
 	flag.Parse()
+
+	baseLogger, closeLog, err := logging.Init(logCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invalid logging configuration: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = closeLog() }()
+	logger := baseLogger.With("ring", ringID)
+
+	fatal := func(msg string, args ...any) {
+		logger.Error(msg, args...)
+		_ = closeLog()
+		os.Exit(1)
+	}
+
+	logger.Debug("starting infracontroller",
+		"area", area,
+		"provider", providerKind,
+		"listen", listenAddr,
+		"etcd", etcdAddr,
+		"lb_url", lbURL,
+		"boot_timeout", bootTimeout,
+		"drain_timeout", drainTimeout,
+		"cooldown", cooldown,
+		"standby_enabled", standbyEnabled,
+	)
 
 	if configFile != "" {
 		config.ReadConfiguration(configFile)
@@ -152,14 +183,14 @@ func main() {
 	}
 	grpcPort := parseListenPort(listenAddr)
 	if err := registration.RegisterInfraController(grpcPort, holdTimeout.Seconds()); err != nil {
-		log.Fatalf("[InfraController] failed to register in etcd: %v", err)
+		fatal("failed to register in etcd", "etcd", etcdAddr, "err", err)
 	}
 	defer func() { _ = registration.Deregister() }()
+	logger.Info("registered in etcd", "etcd", etcdAddr, "key", node.LocalNode.Key)
 
 	var (
 		nodeProvider  provider.NodeProvider
 		closeProvider func() error
-		err           error
 	)
 	switch providerKind {
 	case "docker":
@@ -192,10 +223,10 @@ func main() {
 		})
 		nodeProvider, closeProvider, err = fp, func() error { return fp.Close() }, fpErr
 	default:
-		log.Fatalf("[InfraController] unsupported -provider %q (supported: docker, firecracker)", providerKind)
+		fatal("unsupported provider", "provider", providerKind, "supported", "docker,firecracker")
 	}
 	if err != nil {
-		log.Fatalf("[InfraController] failed to create %s provider: %v", providerKind, err)
+		fatal("failed to create node provider", "provider", providerKind, "err", err)
 	}
 	defer func() { _ = closeProvider() }()
 
@@ -214,7 +245,7 @@ func main() {
 		PrometheusQuery: powerPromQuery,
 	})
 	if err != nil {
-		log.Fatalf("[InfraController] %v", err)
+		fatal("failed to initialize power meter", "power_meter", powerMeterKind, "err", err)
 	}
 	powerTracker := power.NewTracker(powerFactory)
 	costTracker := cost.NewTracker(cost.HourlyFactory(cost.Profile{
@@ -224,18 +255,18 @@ func main() {
 
 	var flavors []flavor.NodeFlavor
 	if flavorsFile != "" && flavorsSpec != "" {
-		log.Fatalf("[InfraController] specify either -flavors-file or -flavors, not both")
+		fatal("specify either -flavors-file or -flavors, not both")
 	}
 	if flavorsFile != "" {
 		loaded, err := flavor.LoadFile(flavorsFile)
 		if err != nil {
-			log.Fatalf("[InfraController] failed to load flavors file: %v", err)
+			fatal("failed to load flavors file", "file", flavorsFile, "err", err)
 		}
 		flavors = loaded
 	} else if flavorsSpec != "" {
 		parsed, err := flavor.ParseSpec(flavorsSpec)
 		if err != nil {
-			log.Fatalf("[InfraController] failed to parse -flavors: %v", err)
+			fatal("failed to parse -flavors", "spec", flavorsSpec, "err", err)
 		}
 		flavors = parsed
 	}
@@ -267,27 +298,30 @@ func main() {
 		},
 		PowerTracker: powerTracker,
 		CostTracker:  costTracker,
+		Logger:       baseLogger,
 	}
 
 	controller, err := infracontroller.NewController(cfg, nodeProvider)
 	if err != nil {
-		log.Fatalf("[InfraController] failed to initialize controller: %v", err)
+		fatal("failed to initialize controller", "err", err)
 	}
 	defer controller.Close()
 
 	// Import any worker nodes already registered in etcd for this ring before serving RPCs.
 	syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := controller.SyncInitialNodes(syncCtx); err != nil {
-		log.Printf("[InfraController][%s] initial etcd sync warning: %v", ringID, err)
+		logger.Warn("initial etcd sync failed", "err", err)
 	}
 	syncCancel()
 
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		log.Fatalf("[InfraController] failed to listen on %s: %v", listenAddr, err)
+		fatal("failed to listen", "addr", listenAddr, "err", err)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(infracontroller.LoggingUnaryInterceptor(logger)),
+	)
 	infracontroller.RegisterGRPCService(grpcServer, controller)
 
 	// Shut down the gRPC server gracefully on SIGINT/SIGTERM while letting in-flight work finish.
@@ -295,14 +329,22 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
-		log.Printf("[InfraController][%s] received %s, shutting down...", ringID, sig)
+		logger.Info("received signal; shutting down", "signal", sig.String())
 		grpcServer.GracefulStop()
 	}()
 
-	log.Printf("[InfraController][%s] serving gRPC on %s (area=%s, min=%d, max=%d)", ringID, listenAddr, area, minNodes, maxNodes)
+	logger.Info("serving gRPC",
+		slog.String("addr", listenAddr),
+		slog.String("area", area),
+		slog.String("provider", providerKind),
+		slog.Int("min_nodes", minNodes),
+		slog.Int("max_nodes", maxNodes),
+		slog.Bool("standby", standbyEnabled),
+	)
 	if err := grpcServer.Serve(listener); err != nil {
-		log.Fatalf("[InfraController] gRPC server error: %v", err)
+		fatal("gRPC server error", "err", err)
 	}
+	logger.Info("shutdown complete")
 }
 
 // parseListenPort extracts the TCP port number from a host:port listen address.

@@ -3,13 +3,14 @@ package utils
 import (
 	"context"
 	"fmt"
-	"google.golang.org/grpc/connectivity"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
+	"google.golang.org/grpc/connectivity"
 )
 
 var etcdClient *clientv3.Client = nil
@@ -30,21 +31,23 @@ func GetEtcdClient() (*clientv3.Client, error) {
 		return etcdClient, nil
 	}
 
-	log.Println("Connecting to etcd")
 	etcdHost := config.GetString(config.ETCD_ADDRESS, "localhost:2379")
+	logging.L().Debug("connecting to etcd", "endpoint", etcdHost)
 	cli, err := clientv3.New(clientv3.Config{
 		Endpoints:   []string{etcdHost},
 		DialTimeout: 3 * time.Second,
 		// Increase limit to 10MB
 		MaxCallSendMsgSize: 10 * 1024 * 1024,
 		MaxCallRecvMsgSize: 10 * 1024 * 1024,
+		// Silence etcd-client's internal zap JSON logger; errors are surfaced cleanly via slog.
+		Logger: zap.NewNop(),
 	})
 	if err != nil {
-		log.Printf("Could not connect to etcd: %v", err)
-		return nil, fmt.Errorf("Could not connect to etcd: %v", err)
+		logging.L().Error("could not connect to etcd", "endpoint", etcdHost, "err", err)
+		return nil, fmt.Errorf("could not connect to etcd: %w", err)
 	}
 
-	log.Println("Connected to etcd")
+	logging.L().Debug("etcd client created", "endpoint", etcdHost)
 
 	etcdClient = cli
 
@@ -57,7 +60,7 @@ func GetEtcdClient() (*clientv3.Client, error) {
 }
 
 func TriggerEtcdReconnection() {
-	log.Println("Trying Etcd Reconnection....")
+	logging.L().Debug("triggering etcd reconnection")
 	select {
 	case etcdReconnectionTrigger <- struct{}{}:
 	default:
@@ -90,19 +93,19 @@ func startConnectionMonitor() {
 			}
 
 			state := conn.GetState()
-			log.Printf("etcd connection state: %v", state)
+			logging.L().Debug("etcd connection state changed", "state", state.String())
 
 			switch state {
 			case connectivity.Ready:
-				log.Println("etcd: connected and ready")
+				logging.L().Debug("etcd connection ready")
 			case connectivity.TransientFailure:
-				log.Println("etcd: transient failure, triggering reconnect")
+				logging.L().Warn("etcd transient failure; triggering reconnect")
 				conn.Connect()
 			case connectivity.Idle:
-				log.Println("etcd: idle, nudging connection")
+				logging.L().Debug("etcd connection idle; nudging reconnect")
 				conn.Connect()
 			case connectivity.Shutdown:
-				log.Println("etcd: connection shut down, exiting monitor")
+				logging.L().Debug("etcd connection shut down; exiting monitor")
 				return
 			default:
 			}

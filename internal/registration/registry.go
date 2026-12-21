@@ -2,7 +2,6 @@ package registration
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"path"
 	"runtime"
@@ -13,12 +12,12 @@ import (
 	"time"
 
 	"github.com/hexablock/vivaldi"
-	"github.com/serverledge-faas/serverledge/internal/node"
-	"golang.org/x/exp/maps"
-
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
+	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/utils"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"golang.org/x/exp/maps"
 	"golang.org/x/net/context"
 )
 
@@ -55,7 +54,7 @@ func (r *NodeRegistration) APIUrl() (url string) {
 // registerToEtcd registers the local process in etcd according to target, attaches
 // a lease, and starts a background keep-alive goroutine.
 func registerToEtcd(target registrationTarget) error {
-	log.Printf("Registration for node: %s\n", node.LocalNode)
+	logging.L().Debug("starting etcd registration", "node", node.LocalNode.String())
 
 	defaultAddressStr := "127.0.0.1"
 	address, err := utils.GetOutboundIp()
@@ -65,16 +64,14 @@ func registerToEtcd(target registrationTarget) error {
 
 	etcdClient, err = utils.GetEtcdClient()
 	if err != nil {
-		log.Fatal(UnavailableClientErr)
-		return UnavailableClientErr
+		return fmt.Errorf("%w: %v", UnavailableClientErr, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	resp, err := etcdClient.Grant(ctx, etcdLeaseTTL)
 	if err != nil {
-		log.Fatalf("Could not grant lease: %v", err)
-		return err
+		return fmt.Errorf("could not grant etcd lease: %w", err)
 	}
 	leaseMu.Lock()
 	if stopKeepAlive != nil {
@@ -122,11 +119,10 @@ func registerToEtcd(target registrationTarget) error {
 
 	// Save component registration under the target's etcd namespace with the active lease.
 	etcdKey := target.etcdKey(reg)
-	log.Printf("Registering to etcd: %s\n", etcdKey)
+	logging.L().Debug("registering key in etcd", "key", etcdKey)
 	_, err = etcdClient.Put(ctx, etcdKey, payload, clientv3.WithLease(etcdLease))
 	if err != nil {
-		log.Fatal(IdRegistrationErr)
-		return IdRegistrationErr
+		return fmt.Errorf("%w: %v", IdRegistrationErr, err)
 	}
 
 	go func(stop <-chan struct{}, leaseID clientv3.LeaseID) {
@@ -175,7 +171,7 @@ func keepAliveLease(leaseID clientv3.LeaseID) {
 	}
 	_, err := client.KeepAliveOnce(context.Background(), leaseID)
 	if err != nil {
-		log.Printf("Error keeping alive lease: %v", err)
+		logging.L().Warn("error keeping alive etcd lease", "err", err)
 	}
 }
 
@@ -321,7 +317,7 @@ func GetLBInArea(area string) (map[string]NodeRegistration, error) {
 		if err == nil {
 			reg.IsLoadBalancer = true
 			servers[key] = reg
-			fmt.Printf("Server found: %v\n", servers[key])
+			logging.L().Debug("load balancer discovered in etcd", "node", servers[key].NodeID.String())
 		}
 	}
 
@@ -381,7 +377,7 @@ func Deregister() error {
 	defer cancel()
 	_, err := client.Revoke(ctx, leaseID)
 	if err != nil {
-		log.Printf("Error revoking lease: %v", err)
+		logging.L().Warn("error revoking etcd lease", "err", err)
 		return err
 	}
 
@@ -435,7 +431,7 @@ func watchEtcdPrefix(ctx context.Context, baseDir string, isRelevant func(baseDi
 			for wresp := range watchCh {
 				if wresp.Canceled {
 					if err := wresp.Err(); err != nil && ctx.Err() == nil {
-						log.Printf("[Registry] etcd watch canceled: %v", err)
+						logging.L().Warn("etcd watch canceled", "prefix", baseDir, "err", err)
 					}
 					break
 				}
@@ -510,7 +506,7 @@ func globalMonitoring() {
 	// gets info from Etcd about other nodes in the area
 	newNeighbors, err := GetNodesInArea(SelfRegistration.Area, false, 0)
 	if err != nil {
-		log.Println(err)
+		logging.L().Warn("global monitoring failed to list area nodes", "err", err)
 		return
 	}
 
@@ -540,9 +536,9 @@ func updateLatencyToOffloadingTarget() {
 	hostAndPort := fmt.Sprintf("%s:%d", remoteOffloadingTarget.IPAddress, remoteOffloadingTarget.APIPort)
 	latency, err := tcpLatency(hostAndPort)
 	if err != nil {
-		log.Println(err)
+		logging.L().Warn("failed to measure latency to remote offloading target", "target", hostAndPort, "err", err)
 	} else {
-		log.Printf("Latency for remote offloading target is %v (ms)", latency)
+		logging.L().Debug("measured latency to remote offloading target", "target", hostAndPort, "latency_ms", latency)
 		remoteOffloadingTargetLatencyMs = max(0.1, latency)
 	}
 }
@@ -563,18 +559,18 @@ func updateRemoteOffloadingTarget() {
 
 	remoteArea := config.GetString(config.REGISTRY_REMOTE_AREA, "")
 	if remoteArea == "" {
-		log.Printf("No remote area is configured; vertical offloading disabled")
+		logging.L().Debug("no remote area configured; vertical offloading disabled")
 		remoteOffloadingTarget = NodeRegistration{}
 		return
 	}
 
 	lbs, err := GetLBInArea(remoteArea)
 	if err != nil {
-		log.Println(err)
+		logging.L().Warn("failed to query remote area LBs", "remote_area", remoteArea, "err", err)
 	}
 	if err == nil && len(lbs) > 0 {
 		for _, lb := range lbs {
-			log.Printf("Using LB as offloading target: %v", lb.NodeID)
+			logging.L().Info("using remote LB as offloading target", "target", lb.NodeID.String())
 			remoteOffloadingTarget = lb
 			return
 		}
@@ -582,7 +578,7 @@ func updateRemoteOffloadingTarget() {
 
 	remoteNode, err := GetOneNodeInArea(remoteArea, false)
 	if err == nil {
-		log.Printf("Using as offloading target: %v", remoteNode.NodeID)
+		logging.L().Info("using remote node as offloading target", "target", remoteNode.NodeID.String())
 		remoteOffloadingTarget = remoteNode
 	}
 }
@@ -629,7 +625,7 @@ func computeNearestNeighbors(nNeighbors int) {
 
 // nearbyMonitoring check nearby server's status
 func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
-	log.Printf("Periodic nearby Monitoring\n")
+	logging.L().Debug("running periodic nearby monitoring")
 
 	mutex.RLock()
 	// TODO: randomly choose a subset of peers for update?
@@ -643,7 +639,7 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 		newInfo, rtt := statusInfoRequest(&registeredNode)
 
 		if newInfo == nil {
-			log.Printf("Unreachable neighbor: %s\n", registeredNode.NodeID)
+			logging.L().Warn("unreachable neighbor", "node", registeredNode.NodeID.String())
 			continue
 		}
 
@@ -653,7 +649,7 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 
 		_, err := vivaldiClient.Update("node", &newInfo.Coordinates, rtt)
 		if err != nil {
-			log.Printf("Error while updating node coordinates: %s\n", err)
+			logging.L().Warn("failed to update vivaldi coordinates", "node", registeredNode.NodeID.String(), "err", err)
 		}
 		mutex.Unlock()
 	}

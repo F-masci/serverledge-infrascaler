@@ -2,6 +2,7 @@ package infracontroller
 
 import (
 	"fmt"
+	"log/slog"
 	"runtime"
 	"time"
 
@@ -76,6 +77,9 @@ type Config struct {
 	PowerTracker *power.Tracker
 	// CostTracker manages per-node monetary cost meters (defaults to a zero-cost HourlyFactory Tracker).
 	CostTracker *cost.Tracker
+
+	// Logger overrides the controller's structured logger (defaults to logging.L()).
+	Logger *slog.Logger
 }
 
 // Validate checks that required configuration fields are present and consistent,
