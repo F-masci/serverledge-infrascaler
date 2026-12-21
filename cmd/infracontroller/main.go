@@ -61,6 +61,7 @@ func main() {
 		standbyEnabled    bool
 		maxStandbyNodes   int
 		standbyTimeout    time.Duration
+		providerKind      string
 		dockerImage       string
 		dockerNetwork     string
 		dockerNetworkMode string
@@ -69,6 +70,15 @@ func main() {
 		dockerSecurityOpt string
 		baseAPIPort       int
 		baseUDPPort       int
+		fcBin             string
+		fcKernel          string
+		fcRootfs          string
+		fcWorkDir         string
+		fcSubnet          string
+		fcGateway         string
+		fcFirstOctet      int
+		fcTapPrefix       string
+		fcMemOverheadMB   int64
 	)
 
 	flag.StringVar(&configFile, "config", "", "optional Serverledge YAML config file")
@@ -106,6 +116,7 @@ func main() {
 	flag.BoolVar(&standbyEnabled, "standby-enabled", false, "enable suspending drained nodes in STANDBY (requires StandbyNodeProvider support)")
 	flag.IntVar(&maxStandbyNodes, "max-standby-nodes", 1, "maximum number of nodes kept in STANDBY by the scale-in heuristic")
 	flag.DurationVar(&standbyTimeout, "standby-timeout", 30*time.Minute, "maximum time a node can remain in STANDBY before being terminated")
+	flag.StringVar(&providerKind, "provider", "docker", "node provider backend: docker | firecracker")
 	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
 	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker bridge network for provisioned worker containers")
 	flag.StringVar(&dockerNetworkMode, "docker-network-mode", "", "optional Docker network mode (e.g. host)")
@@ -114,6 +125,15 @@ func main() {
 	flag.StringVar(&dockerSecurityOpt, "docker-security-opt", "", "optional container security_opt (e.g. label=disable)")
 	flag.IntVar(&baseAPIPort, "base-api-port", 13320, "starting HTTP API port for provisioned worker containers")
 	flag.IntVar(&baseUDPPort, "base-udp-port", 19890, "starting UDP status port for provisioned worker containers")
+	flag.StringVar(&fcBin, "fc-bin", "firecracker", "path to the firecracker binary (used when -provider=firecracker)")
+	flag.StringVar(&fcKernel, "fc-kernel", "", "path to uncompressed Linux vmlinux kernel image (used when -provider=firecracker)")
+	flag.StringVar(&fcRootfs, "fc-rootfs", "", "path to base ext4 rootfs image (used when -provider=firecracker)")
+	flag.StringVar(&fcWorkDir, "fc-workdir", "/tmp/serverledge-firecracker", "working directory for microVM sockets, logs, and CoW rootfs clones")
+	flag.StringVar(&fcSubnet, "fc-subnet", "172.20.0", "IPv4 /24 subnet prefix for microVM guests")
+	flag.StringVar(&fcGateway, "fc-gateway", "172.20.0.1", "host bridge IPv4 gateway reachable from microVMs")
+	flag.IntVar(&fcFirstOctet, "fc-first-octet", 10, "starting last IPv4 octet allocated to microVMs")
+	flag.StringVar(&fcTapPrefix, "fc-tap-prefix", "tap-sl", "prefix of pre-created host TAP interfaces (e.g. tap-sl0, tap-sl1...)")
+	flag.Int64Var(&fcMemOverheadMB, "fc-mem-overhead-mb", 256, "extra guest RAM (MB) reserved for Linux + dockerd inside each microVM")
 	flag.Parse()
 
 	if configFile != "" {
@@ -136,24 +156,48 @@ func main() {
 	}
 	defer func() { _ = registration.Deregister() }()
 
-	var securityOpts []string
-	if dockerSecurityOpt != "" {
-		securityOpts = append(securityOpts, dockerSecurityOpt)
+	var (
+		nodeProvider  provider.NodeProvider
+		closeProvider func() error
+		err           error
+	)
+	switch providerKind {
+	case "docker":
+		var securityOpts []string
+		if dockerSecurityOpt != "" {
+			securityOpts = append(securityOpts, dockerSecurityOpt)
+		}
+		dp, dpErr := provider.NewDockerNodeProvider(provider.DockerProviderConfig{
+			Image:            dockerImage,
+			Network:          dockerNetwork,
+			NetworkMode:      dockerNetworkMode,
+			DockerSocketPath: dockerSocket,
+			DockerGID:        dockerGID,
+			SecurityOpt:      securityOpts,
+			BaseAPIPort:      baseAPIPort,
+			BaseUDPPort:      baseUDPPort,
+		})
+		nodeProvider, closeProvider, err = dp, func() error { return dp.Close() }, dpErr
+	case "firecracker":
+		fp, fpErr := provider.NewFirecrackerNodeProvider(provider.FirecrackerProviderConfig{
+			FirecrackerBin:   fcBin,
+			KernelImagePath:  fcKernel,
+			BaseRootfsPath:   fcRootfs,
+			WorkDir:          fcWorkDir,
+			SubnetPrefix:     fcSubnet,
+			GatewayIP:        fcGateway,
+			FirstHostOctet:   fcFirstOctet,
+			TapPrefix:        fcTapPrefix,
+			MemoryOverheadMB: fcMemOverheadMB,
+		})
+		nodeProvider, closeProvider, err = fp, func() error { return fp.Close() }, fpErr
+	default:
+		log.Fatalf("[InfraController] unsupported -provider %q (supported: docker, firecracker)", providerKind)
 	}
-	nodeProvider, err := provider.NewDockerNodeProvider(provider.DockerProviderConfig{
-		Image:            dockerImage,
-		Network:          dockerNetwork,
-		NetworkMode:      dockerNetworkMode,
-		DockerSocketPath: dockerSocket,
-		DockerGID:        dockerGID,
-		SecurityOpt:      securityOpts,
-		BaseAPIPort:      baseAPIPort,
-		BaseUDPPort:      baseUDPPort,
-	})
 	if err != nil {
-		log.Fatalf("[InfraController] failed to create DockerNodeProvider: %v", err)
+		log.Fatalf("[InfraController] failed to create %s provider: %v", providerKind, err)
 	}
-	defer func() { _ = nodeProvider.Close() }()
+	defer func() { _ = closeProvider() }()
 
 	powerFactory, err := power.NewFactory(power.Config{
 		Kind: powerMeterKind,
