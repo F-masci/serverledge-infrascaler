@@ -114,6 +114,13 @@ func StartReverseProxy(e *echo.Echo, region string) {
 
 			if warmStartStr != "" {
 				latencyCostS, _ := strconv.ParseFloat(latencyCostStr, 64)
+				if res.Request != nil {
+					if holdStr := res.Request.Header.Get("Serverledge-Hold-Wait-S"); holdStr != "" {
+						if holdWaitS, err := strconv.ParseFloat(holdStr, 64); err == nil && holdWaitS > 0 {
+							latencyCostS += holdWaitS
+						}
+					}
+				}
 				RingTelemetry.RecordCompletion(machineTag, warmStartStr != "true", latencyCostS)
 			}
 

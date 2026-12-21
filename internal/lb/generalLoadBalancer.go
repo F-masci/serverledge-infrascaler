@@ -4,6 +4,7 @@ import (
 	"log"
 	"math/rand"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,9 +205,11 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	ring := b.rings[targetTag]
 	isEmptyRing := ring == nil || ring.Size() == 0
 	if isEmptyRing && b.wakeHolder.IsWakeable(targetTag) {
+		holdStart := time.Now()
 		b.mu.Unlock()
 		woken := b.wakeHolder.HoldAndWake(c.Request().Context(), targetTag)
 		b.mu.Lock()
+		holdWaitS := time.Since(holdStart).Seconds()
 
 		if !woken {
 			// The hold timeout expired or the context was canceled before a node became ready.
@@ -223,6 +226,9 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			log.Printf("[LB][WakeOnDemand] Hold timeout for function '%s' on ring '%s'\n", funcName, targetTag)
 			setHardwareNotSupported(c, funcName)
 			return nil
+		}
+		if holdWaitS > 0 {
+			c.Request().Header.Set("Serverledge-Hold-Wait-S", strconv.FormatFloat(holdWaitS, 'f', 6, 64))
 		}
 	}
 

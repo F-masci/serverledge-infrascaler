@@ -102,7 +102,7 @@ func main() {
 	flag.StringVar(&powerPromURL, "power-prom-url", "", "Prometheus base URL (used when -power-meter=prometheus)")
 	flag.StringVar(&powerPromQuery, "power-prom-query", power.DefaultKeplerContainerQuery, "PromQL template for cumulative container energy in Joules")
 	flag.Float64Var(&allocCostHr, "alloc-cost-per-hour", 0.0, "optional non-energy allocation cost per node-hour")
-	flag.Float64Var(&standbyAllocCost, "standby-alloc-cost-per-hour", 1.0, "optional allocation cost per node-hour while in STANDBY")
+	flag.Float64Var(&standbyAllocCost, "standby-alloc-cost-per-hour", 0.0, "optional allocation cost per node-hour while in STANDBY")
 	flag.BoolVar(&standbyEnabled, "standby-enabled", false, "enable suspending drained nodes in STANDBY (requires StandbyNodeProvider support)")
 	flag.IntVar(&maxStandbyNodes, "max-standby-nodes", 1, "maximum number of nodes kept in STANDBY by the scale-in heuristic")
 	flag.DurationVar(&standbyTimeout, "standby-timeout", 30*time.Minute, "maximum time a node can remain in STANDBY before being terminated")

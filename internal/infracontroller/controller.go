@@ -287,7 +287,8 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 
 // WakeRing handles a wake-on-demand request from the Load Balancer when a ring is at 0 nodes.
 // It reuses the standard scale-out provisioning workflow while bypassing scaler cooldown,
-// leaving lastTransitionAt untouched, and acting as a no-op if a node is already READY or PROVISIONING.
+// activates scaler cooldown (updating lastTransitionAt) once triggered, and acts as a no-op
+// if a node is already READY or PROVISIONING.
 func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequest) (*infrascalerv1.ScalingResult, error) {
 	now := time.Now()
 	c.mu.Lock()
@@ -325,7 +326,7 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
 		Count:     1,
 	}
-	return cloneResult(c.startScaleOutBatchLocked(cmd, 1, now, false)), nil
+	return cloneResult(c.startScaleOutBatchLocked(cmd, 1, now, true)), nil
 }
 
 // GetCommandStatus returns the latest recorded ScalingResult for commandID, if known.
