@@ -3,11 +3,11 @@ package lb
 import (
 	"context"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -179,8 +179,10 @@ func (h *WakeOnDemandHolder) triggerWake(ringID string, holdTimeout time.Duratio
 	wakeCtx, cancel := context.WithTimeout(context.Background(), holdTimeout)
 	defer cancel()
 
+	lbCounters.wakeTriggered.Add(1)
+	logging.L().Info("wake-on-demand triggered", "ring", ringID, "hold_timeout", holdTimeout)
 	if err := waker(wakeCtx, ringID); err != nil {
-		log.Printf("[LB][WakeOnDemand] ring=%s wake trigger failed: %v", ringID, err)
+		logging.L().Warn("wake-on-demand trigger failed", "ring", ringID, "err", err)
 		h.mu.Lock()
 		if e, exists := h.rings[ringID]; exists {
 			e.waking = false

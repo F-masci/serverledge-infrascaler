@@ -1,7 +1,6 @@
 package lb
 
 import (
-	"log"
 	"math/rand"
 	"regexp"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"github.com/lithammer/shortuuid"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
 )
 
@@ -76,7 +76,6 @@ func NewGeneralLoadBalancer(targets []*middleware.ProxyTarget) *GeneralLoadBalan
 	// This is done to improve how virtual nodes (i.e.: replicas of each physical node)
 	// are distributed over the ring, to reduce variation.
 	replicas := config.GetInt(config.REPLICAS, 128)
-	log.Printf("Running ArchitectureAwareLB with %d replicas per node in the hash rings\n", replicas)
 
 	b := &GeneralLoadBalancer{
 		rings:       make(map[string]*HashRing),
@@ -87,13 +86,15 @@ func NewGeneralLoadBalancer(targets []*middleware.ProxyTarget) *GeneralLoadBalan
 	}
 
 	b.mode = config.GetString(config.LB_MODE, RR)
-	log.Printf("LB mode set to %s\n", b.mode)
 
 	defaultHoldTimeout := time.Duration(config.GetFloat(config.LB_HOLD_TIMEOUT_S, 0.0) * float64(time.Second))
 	b.wakeHolder = NewWakeOnDemandHolder(defaultHoldTimeout)
-	if defaultHoldTimeout > 0 {
-		log.Printf("[LB] Scale-to-zero default hold_timeout=%.2fs\n", defaultHoldTimeout.Seconds())
-	}
+
+	logging.L().Info("initialized architecture-aware balancer",
+		"mode", b.mode,
+		"replicas", replicas,
+		"hold_timeout", defaultHoldTimeout,
+	)
 
 	// To stay consistent with the old RoundRobinLoadBalancer, we still receive a
 	// single target list that contains all nodes.
@@ -106,7 +107,7 @@ func NewGeneralLoadBalancer(targets []*middleware.ProxyTarget) *GeneralLoadBalan
 	for _, t := range targets {
 		tag := getTargetMachineTag(t)
 		if tag == "" {
-			log.Printf("[LB] Node %s has no machine_tag/arch, skipping\n", t.Name)
+			logging.L().Warn("skipping node without machine_tag/arch metadata", "node", t.Name)
 			continue
 		}
 		b.AddTarget(t)
@@ -137,7 +138,8 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	defer b.mu.Unlock()
 
 	if !isInvoke(c) {
-		log.Printf("c NOT INVOKE: %s\n", c.Path())
+		lbCounters.nonInvokeRequests.Add(1)
+		logging.L().Debug("routing non-invoke request", "path", c.Path())
 
 		// Fallback to Round Robin.
 		//
@@ -147,14 +149,14 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 		// using the generalized Round Robin logic over the rings.
 		tag := b.selectArchitectureRR()
 		if tag == "" {
-			log.Printf("[LB] No available tag for non-invoke request\n")
+			logging.L().Warn("no available ring for non-invoke request", "path", c.Path())
 			return nil
 		}
 
 		// If there are no nodes available for the selected ring, return nil.
 		ring := b.rings[tag]
 		if ring == nil || ring.Size() == 0 {
-			log.Printf("[LB] Selected tag '%s' has no available targets for non-invoke request\n", tag)
+			logging.L().Warn("selected ring has no available targets for non-invoke request", "ring", tag, "path", c.Path())
 			return nil
 		}
 
@@ -165,10 +167,12 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 		return candidate
 	}
 
+	lbCounters.invokeRequests.Add(1)
 	funcName := extractFunctionName(c)        // get function's name from request's URL
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
-		log.Printf("Dropping request for unknown function '%s'\n", funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("dropping request for unknown function", "function", funcName)
 		return nil
 	}
 
@@ -188,14 +192,16 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 	// compute the set of tags that are compatible with the function.
 	compatibleTags := b.compatibleTagsForFunction(fun)
 	if len(compatibleTags) == 0 {
-		log.Printf("[LB] No compatible machine tag available for function '%s'\n", funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("no compatible machine tag available", "function", funcName)
 		setHardwareNotSupported(c, funcName)
 		return nil
 	}
 
 	targetTag := b.selectTargetTag(funcName, fun, compatibleTags, ctx)
 	if targetTag == "" {
-		log.Printf("[LB] Unable to select a compatible tag for function '%s'\n", funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("unable to select compatible tag", "function", funcName)
 		setHardwareNotSupported(c, funcName)
 		return nil
 	}
@@ -223,7 +229,9 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			}
 
 			RingTelemetry.RecordRejection(targetTag)
-			log.Printf("[LB][WakeOnDemand] Hold timeout for function '%s' on ring '%s'\n", funcName, targetTag)
+			lbCounters.rejections.Add(1)
+			lbCounters.wakeTimeouts.Add(1)
+			logging.L().Warn("wake-on-demand hold timeout", "function", funcName, "ring", targetTag)
 			setHardwareNotSupported(c, funcName)
 			return nil
 		}
@@ -267,7 +275,8 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 		}
 
 		RingTelemetry.RecordRejection(targetTag)
-		log.Printf("[LB] No candidate available for function '%s' after fallback\n", funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("no candidate available after fallback", "function", funcName, "selected_arm", targetTag)
 		setHardwareNotSupported(c, funcName)
 		return nil
 	}
@@ -280,10 +289,15 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 			RingTelemetry.RecordMABSelection(targetTag, "")
 		}
 
-		log.Printf("[LB] Candidate '%s' has no machine tag for function '%s'\n", candidate.Name, funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("candidate missing machine_tag", "candidate", candidate.Name, "function", funcName)
 		setHardwareNotSupported(c, funcName)
 
 		return nil
+	}
+
+	if targetTag != candidateTag {
+		lbCounters.fallbacks.Add(1)
 	}
 
 	if b.mode == MAB {
@@ -308,12 +322,11 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 				nil,
 			)
 
-			log.Printf(
-				"[LB][MAB] event=decision_record_missing request_id=%s function=%s selected_arm=%s execution_arm=%s\n",
-				reqID,
-				funcName,
-				targetTag,
-				candidateTag,
+			logging.L().Warn("MAB decision record missing",
+				"req_id", reqID,
+				"function", funcName,
+				"selected_arm", targetTag,
+				"execution_arm", candidateTag,
 			)
 
 			setHardwareNotSupported(c, funcName)
@@ -332,14 +345,13 @@ func (b *GeneralLoadBalancer) Next(c echo.Context) *middleware.ProxyTarget {
 
 	c.Set(telemetryHandleKey, RingTelemetry.StartRequest(candidateTag))
 
-	log.Printf(
-		"[LB] Selected target for function '%s': selected_arm=%s execution_arm=%s fallback=%t fallback_reason=%s candidate=%s\n",
-		funcName,
-		targetTag,
-		candidateTag,
-		targetTag != candidateTag,
-		fallbackReason,
-		candidate.Name,
+	logging.L().Debug("selected target",
+		"function", funcName,
+		"selected_arm", targetTag,
+		"execution_arm", candidateTag,
+		"fallback", targetTag != candidateTag,
+		"fallback_reason", fallbackReason,
+		"candidate", candidate.Name,
 	)
 
 	return candidate
@@ -361,22 +373,20 @@ func (b *GeneralLoadBalancer) selectTargetTag(funcName string, fun *function.Fun
 
 	switch b.mode {
 	case MAB:
-		log.Printf(
-			"[LB][MAB] event=before_select function=%s compatible_tags=%v has_context=%t\n",
-			funcName,
-			compatibleTags,
-			ctx != nil,
+		logging.L().Debug("MAB selecting arm",
+			"function", funcName,
+			"compatible_tags", strings.Join(compatibleTags, ","),
+			"has_context", ctx != nil,
 		)
 
 		bandit := mab.GlobalBanditManager.GetBandit(funcName)
 
 		// The MAB sees only the actions currently allowed for this function.
 		selectedTag := bandit.SelectArmFrom(ctx, compatibleTags)
-		log.Printf(
-			"[LB][MAB] event=after_select function=%s selected_tag=%s compatible_tags=%v\n",
-			funcName,
-			selectedTag,
-			compatibleTags,
+		logging.L().Debug("MAB selected arm",
+			"function", funcName,
+			"selected_tag", selectedTag,
+			"compatible_tags", strings.Join(compatibleTags, ","),
 		)
 
 		// SelectArmFrom should never return a masked-out arm.
@@ -393,11 +403,10 @@ func (b *GeneralLoadBalancer) selectTargetTag(funcName string, fun *function.Fun
 			return selectedTag
 		}
 
-		log.Printf(
-			"[LB][MAB] event=invalid_masked_selection function=%s selected_tag=%s compatible_tags=%v action=reject\n",
-			funcName,
-			selectedTag,
-			compatibleTags,
+		logging.L().Warn("MAB returned invalid masked selection; rejecting",
+			"function", funcName,
+			"selected_tag", selectedTag,
+			"compatible_tags", strings.Join(compatibleTags, ","),
 		)
 
 		bandit.ResolveSelection(
@@ -455,7 +464,7 @@ func (b *GeneralLoadBalancer) compatibleTagsForFunction(fun *function.Function) 
 
 		arch, ok := b.tagToArch[tag]
 		if !ok || arch == "" {
-			log.Printf("[LB] Missing physical architecture for tag '%s'\n", tag)
+			logging.L().Warn("missing physical architecture for tag", "tag", tag)
 			continue
 		}
 
@@ -468,8 +477,12 @@ func (b *GeneralLoadBalancer) compatibleTagsForFunction(fun *function.Function) 
 		}
 		compatibleTags = append(compatibleTags, tag)
 
-		log.Printf("[LB] Compatible tag found: function=%s tag=%s arch=%s pattern=%q ring_size=%d\n",
-			fun.Name, tag, arch, pattern, ring.Size(),
+		logging.L().Debug("compatible tag found",
+			"function", fun.Name,
+			"tag", tag,
+			"arch", arch,
+			"pattern", pattern,
+			"ring_size", ring.Size(),
 		)
 	}
 
@@ -480,7 +493,7 @@ func (b *GeneralLoadBalancer) compatibleTagsForFunction(fun *function.Function) 
 		}
 	}
 
-	log.Printf("[LB] Compatible tags for function '%s': %v\n", fun.Name, compatibleTags)
+	logging.L().Debug("computed compatible tags", "function", fun.Name, "tags", strings.Join(compatibleTags, ","))
 	return compatibleTags
 }
 
@@ -576,13 +589,13 @@ func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 	// If the ring does not yet exist, it is created lazily.
 	tag := getTargetMachineTag(t)
 	if tag == "" {
-		log.Printf("[LB] Cannot add target %s: missing machine_tag and arch metadata\n", t.Name)
+		logging.L().Warn("cannot add target; missing machine_tag and arch metadata", "node", t.Name)
 		return false
 	}
 
 	arch := getTargetArch(t)
 	if arch == "" {
-		log.Printf("[LB] Cannot add target %s: missing arch metadata\n", t.Name)
+		logging.L().Warn("cannot add target; missing arch metadata", "node", t.Name)
 		return false
 	}
 
@@ -614,16 +627,12 @@ func (b *GeneralLoadBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 		RingTelemetry.EnsureRing(tag)
 
 		// Update MAB arms dynamically when a new tag appears.
-		log.Printf(
-			"[LB][MAB] event=new_machine_tag_discovered tag=%s arch=%s action=create_ring_and_add_mab_arm\n",
-			tag,
-			arch,
-		)
+		logging.L().Info("discovered new ring; registered MAB arm", "tag", tag, "arch", arch)
 
 		mab.GlobalBanditManager.AddArmToAll(tag)
 	}
 
-	log.Printf("[LB] Adding target %s\n", tag)
+	logging.L().Debug("added target to ring", "node", t.Name, "tag", tag)
 
 	b.tagToArch[tag] = arch
 	b.rings[tag].Add(t)
@@ -683,7 +692,7 @@ func (b *GeneralLoadBalancer) getCandidateFromFallbackTags(selectedTag string, c
 
 		candidate := b.getCandidateFromTag(tag, fun)
 		if candidate != nil {
-			log.Printf("[LB] Fallback: using ring '%s'\n", tag)
+			logging.L().Debug("using fallback ring", "fallback_ring", tag, "selected_ring", selectedTag)
 			return candidate
 		}
 	}

@@ -2,12 +2,12 @@ package lb
 
 import (
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
 )
 
@@ -32,7 +32,7 @@ type transferControlInitializeMaterializedResponse struct {
 func registerMaterializedTransferControlRoute(e *echo.Echo) {
 	e.POST(TransferControlInitializeMaterializedPath, initializeTargetFromMaterializedPrior)
 
-	log.Printf("[LB][MAB] materialized transfer control API enabled: POST %s\n", TransferControlInitializeMaterializedPath)
+	logging.L().Info("MAB materialized transfer control API enabled", "path", TransferControlInitializeMaterializedPath)
 }
 
 func initializeTargetFromMaterializedPrior(c echo.Context) error {

@@ -1,7 +1,6 @@
 package lb
 
 import (
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 )
 
 type ArchitectureUnawareBalancer struct {
@@ -30,13 +30,11 @@ func NewArchitectureUnawareBalancer(targets []*middleware.ProxyTarget) *Architec
 	// REPLICAS is the number of times each physical node will appear in the hash ring. This is done to improve how
 	// virtual nodes (i.e.: replicas of each physical node) are distributed over the ring, to reduce variation.
 	REPLICAS := config.GetInt(config.REPLICAS, 128)
-	log.Printf("Running ArchitectureUNawareLB with %d replicas per node in the hash ring\n", REPLICAS)
+	logging.L().Info("initialized architecture-unaware balancer", "replicas", REPLICAS)
 
 	b := &ArchitectureUnawareBalancer{
 		hashRing: NewHashRing(REPLICAS),
 	}
-
-	log.Printf("Starting Architecture UNAWARE Lb\n")
 
 	// to stay consistent with the old RoundRobinLoadBalancer, we'll still a single target list, that will contain all nodes,
 	// both ARM and x86. We will now sort them into the respective hashRings.
@@ -45,7 +43,7 @@ func NewArchitectureUnawareBalancer(targets []*middleware.ProxyTarget) *Architec
 		if arch == container.ARM || arch == container.X86 {
 			b.AddTarget(t)
 		} else {
-			log.Printf("Unknown architecture for node %s\n", t.Name)
+			logging.L().Warn("unknown architecture for node; skipping", "node", t.Name, "arch", arch)
 		}
 	}
 
@@ -58,17 +56,20 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	defer b.mu.Unlock()
 
 	if !isInvoke(c) {
+		lbCounters.nonInvokeRequests.Add(1)
 		// fallback to round-robin
 		b.rrIndex = (b.rrIndex + 1) % len(b.hashRing.targetList)
 		candidate := b.hashRing.targetList[b.rrIndex]
-		log.Printf("Forwarding %s request to target %s\n", c.Path(), candidate.Name)
+		logging.L().Debug("forwarding non-invoke request", "path", c.Path(), "target", candidate.Name)
 		return candidate
 	}
 
+	lbCounters.invokeRequests.Add(1)
 	funcName := extractFunctionName(c)        // get function's name from request's URL
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
-		log.Printf("Dropping request for unknown fun '%s'\n", funcName)
+		lbCounters.rejections.Add(1)
+		logging.L().Warn("dropping request for unknown function", "function", funcName)
 		return nil
 	}
 

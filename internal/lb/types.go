@@ -1,11 +1,12 @@
 package lb
 
 import (
-	"log"
+	"fmt"
 	"sync"
 
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
 )
 
@@ -26,7 +27,12 @@ func (m *DefaultMemoryChecker) HasEnoughMemory(candidate *middleware.ProxyTarget
 	if !ok {
 		return true
 	}
-	log.Printf("Candidate %s memory: %d MB available; function %s requires %d MB", candidate.Name, metric.FreeMemoryMB, fun.Name, fun.MemoryMB)
+	logging.L().Debug("checking candidate memory",
+		"candidate", candidate.Name,
+		"free_mb", metric.FreeMemoryMB,
+		"function", fun.Name,
+		"required_mb", fun.MemoryMB,
+	)
 	return metric.FreeMemoryMB >= fun.MemoryMB
 }
 
@@ -42,7 +48,12 @@ func (c *DefaultCPUChecker) HasEnoughCPU(candidate *middleware.ProxyTarget, fun 
 	if !ok {
 		return true
 	}
-	log.Printf("Candidate %s CPU: %.3f available; function %s requires %.3f", candidate.Name, metric.FreeCPU, fun.Name, fun.CPUDemand)
+	logging.L().Debug("checking candidate CPU",
+		"candidate", candidate.Name,
+		"free_cpu", fmt.Sprintf("%.3f", metric.FreeCPU),
+		"function", fun.Name,
+		"required_cpu", fmt.Sprintf("%.3f", fun.CPUDemand),
+	)
 	return metric.FreeCPU >= fun.CPUDemand
 }
 
@@ -137,7 +148,7 @@ func (b *GeneralLoadBalancer) calculateSystemContext() *mab.Context {
 				totalFree += metric.FreeMemoryMB
 				totalCap += metric.TotalMemoryMB
 			} else {
-				log.Printf("[LB] Node %s not yet in metrics cache, assuming full availability\n", node.Name)
+				logging.L().Debug("node not yet in metrics cache; assuming full availability", "node", node.Name)
 			}
 
 		}

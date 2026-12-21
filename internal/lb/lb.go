@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
@@ -35,12 +35,13 @@ func newBalancer(targets []*middleware.ProxyTarget) (middleware.ProxyBalancer, b
 func StartReverseProxy(e *echo.Echo, region string) {
 	targets, err := getTargets(region)
 	if err != nil {
-		log.Printf("Cannot connect to registry to retrieve targets: %v\n", err)
+		logging.L().Error("cannot connect to registry to retrieve targets", "err", err)
 		os.Exit(2)
 	}
 
-	log.Printf("Initializing with %d targets.\n", len(targets))
+	logging.L().Info("initializing reverse proxy", "targets", len(targets))
 	balancer, isAware := newBalancer(targets)
+	setActiveBalancer(balancer)
 	currentTargets = targets
 
 	// Custom ProxyConfig to process custom headers and update available memory of each targets after they
@@ -94,7 +95,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 
 					go func(data []byte, path string, tag string, decision mab.DecisionRecord, feedback mab.ExecutionFeedback) {
 						if err := mab.UpdateBandit(data, path, tag, decision, feedback); err != nil {
-							log.Printf("Failed to update bandit: %v", err)
+							logging.L().Warn("failed to update MAB bandit", "path", path, "tag", tag, "err", err)
 						}
 					}(
 						bodyBytes,
@@ -121,7 +122,12 @@ func StartReverseProxy(e *echo.Echo, region string) {
 						}
 					}
 				}
-				RingTelemetry.RecordCompletion(machineTag, warmStartStr != "true", latencyCostS)
+				isColdStart := warmStartStr != "true"
+				RingTelemetry.RecordCompletion(machineTag, isColdStart, latencyCostS)
+				lbCounters.completedRequests.Add(1)
+				if isColdStart {
+					lbCounters.coldStarts.Add(1)
+				}
 			}
 
 			if nodeName != "" && freeMemStr != "" {
@@ -132,9 +138,9 @@ func StartReverseProxy(e *echo.Echo, region string) {
 				if err == nil && err2 == nil && err3 == nil {
 					NodeMetrics.Update(nodeName, freeMem, 0, timestamp, freeCpu)
 
-					log.Printf("[LB-Update] Node %s reported %d MB free", nodeName, freeMem)
+					logging.L().Debug("updated node capacity from response headers", "node", nodeName, "free_mb", freeMem, "free_cpu", freeCpu)
 				} else {
-					log.Printf("ERROR updating node stats: MEM error: %v, CPU error: %v", err, err2)
+					logging.L().Warn("failed to parse node capacity headers", "node", nodeName, "mem_err", err, "cpu_err", err2)
 				}
 			}
 
@@ -170,8 +176,11 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	go updateTargets(watchCtx, balancer, region)
 
 	portNumber := config.GetInt(config.API_PORT, 1323)
-	if err := e.Start(fmt.Sprintf(":%d", portNumber)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		e.Logger.Fatal("shutting down the server")
+	addr := fmt.Sprintf(":%d", portNumber)
+	logging.L().Info("serving HTTP proxy", "addr", addr, "area", region)
+	if err := e.Start(addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logging.L().Error("HTTP proxy server error", "addr", addr, "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -187,7 +196,7 @@ func getTargets(region string) ([]*middleware.ProxyTarget, error) {
 
 	targets := make([]*middleware.ProxyTarget, 0, len(cloudNodes))
 	for _, target := range cloudNodes {
-		log.Printf("Found target: %v\n", target.Key)
+		logging.L().Debug("discovered worker target", "node", target.Key, "url", target.APIUrl())
 		// TODO: etcd should NOT contain URLs, but only host and port...
 		parsedUrl, err := url.Parse(target.APIUrl())
 		if err != nil {
@@ -211,7 +220,7 @@ func getTargets(region string) ([]*middleware.ProxyTarget, error) {
 		)
 	}
 
-	log.Printf("Found %d targets\n", len(targets))
+	logging.L().Debug("fetched targets from etcd", "count", len(targets))
 
 	return targets, nil
 }
@@ -227,7 +236,7 @@ func syncWakeableRings(balancer middleware.ProxyBalancer, region string) {
 	holder := glb.wakeHolder
 	ics, err := registration.GetInfraControllersInArea(region)
 	if err != nil {
-		log.Printf("[LB][WakeOnDemand] failed to discover infra controllers: %v\n", err)
+		logging.L().Warn("failed to discover infra controllers", "err", err)
 		return
 	}
 
@@ -257,11 +266,11 @@ func updateTargets(ctx context.Context, balancer middleware.ProxyBalancer, regio
 
 	watchEvents, err := registration.WatchAreaNodes(ctx, region)
 	if err != nil {
-		log.Printf("[LB]: Cannot start etcd watch for area %s, falling back to periodic polling: %v\n", region, err)
+		logging.L().Warn("cannot start etcd node watch; falling back to periodic polling", "area", region, "err", err)
 	}
 	icWatchEvents, err := registration.WatchInfraControllers(ctx, region)
 	if err != nil {
-		log.Printf("[LB][WakeOnDemand]: Cannot start etcd watch for infra controllers in area %s: %v\n", region, err)
+		logging.L().Warn("cannot start etcd infra-controller watch", "area", region, "err", err)
 	}
 	syncWakeableRings(balancer, region)
 
@@ -276,6 +285,7 @@ func updateTargets(ctx context.Context, balancer middleware.ProxyBalancer, regio
 				icWatchEvents = nil
 				continue
 			}
+			logging.L().Debug("infra controller membership change detected via etcd watch")
 			syncWakeableRings(balancer, region)
 		case _, ok := <-watchEvents:
 			// Immediate membership change (node join/leave/metadata change) from etcd watch.
@@ -284,20 +294,20 @@ func updateTargets(ctx context.Context, balancer middleware.ProxyBalancer, regio
 				watchEvents = nil
 				continue
 			}
-			log.Printf("[LB]: Membership change detected via etcd watch\n")
+			logging.L().Debug("node membership change detected via etcd watch")
 			targets, err := getTargets(region)
 			if err != nil {
-				log.Printf("Cannot update targets after watch event: %v\n", err)
+				logging.L().Warn("cannot update targets after watch event", "err", err)
 				continue
 			}
 			// Reconcile membership immediately without re-polling /status on unchanged targets.
 			reconcileTargets(balancer, targets, false)
 		case <-ticker.C:
 			// Periodic safety-net reconciliation and /status refresh for retained targets.
-			log.Printf("[LB]: Periodic targets update\n")
+			logging.L().Debug("running periodic targets refresh")
 			targets, err := getTargets(region)
 			if err != nil {
-				log.Printf("Cannot update targets: %v\n", err)
+				logging.L().Warn("cannot update targets", "err", err)
 				continue // otherwise we update everything with a nil target array, removing all targets from the LB list!
 			}
 			reconcileTargets(balancer, targets, true)
@@ -337,7 +347,8 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 			}
 		}
 		if toAdd {
-			log.Printf("Adding %s\n", t.Name)
+			logging.L().Info("target added", "node", t.Name, "tag", getTargetMachineTag(t), "url", t.URL.String())
+			lbCounters.targetsAdded.Add(1)
 			balancer.AddTarget(t)
 		}
 	}
@@ -345,7 +356,8 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 	toRemove := make([]string, 0)
 	for i, curr := range currentTargets {
 		if !toKeep[i] {
-			log.Printf("Removing %s\n", curr.Name)
+			logging.L().Info("target removed", "node", curr.Name, "tag", getTargetMachineTag(curr))
+			lbCounters.targetsRemoved.Add(1)
 			toRemove = append(toRemove, curr.Name)
 		} else if pollRetained && !refreshed[i] {
 			// If we keep this node, then we'll update its info about free memory
@@ -382,7 +394,7 @@ func GetSingleTargetInfo(target *middleware.ProxyTarget) *registration.StatusInf
 		if attempt < 14 {
 			time.Sleep(100 * time.Millisecond)
 		} else {
-			log.Printf("Failed to get status from target %s: %v", target.Name, err)
+			logging.L().Warn("failed to poll target /status", "node", target.Name, "url", target.URL.String(), "err", err)
 		}
 	}
 	return nil

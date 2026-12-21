@@ -2,12 +2,12 @@ package lb
 
 import (
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
 )
 
@@ -32,13 +32,13 @@ func RegisterTransferControlRoutes(e *echo.Echo) {
 	}
 
 	if !config.GetBool(config.MAB_TRANSFER_CONTROL_ENABLED, false) {
-		log.Printf("[LB][MAB] transfer control API disabled (%s=false)\n", config.MAB_TRANSFER_CONTROL_ENABLED)
+		logging.L().Debug("MAB transfer control API disabled", "config_key", config.MAB_TRANSFER_CONTROL_ENABLED)
 		return
 	}
 
 	e.POST(TransferControlInitializePath, initializeTargetFromSelection)
 	registerMaterializedTransferControlRoute(e)
-	log.Printf("[LB][MAB] transfer control API enabled: POST %s\n", TransferControlInitializePath)
+	logging.L().Info("MAB transfer control API enabled", "path", TransferControlInitializePath)
 }
 
 func transferControlProxySkipper(c echo.Context) bool {

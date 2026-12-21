@@ -3,12 +3,12 @@ package lb
 import (
 	"fmt"
 	"hash/fnv"
-	"log"
 	"slices"
 	"sort"
 
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 )
 
 type HashRing struct {
@@ -153,7 +153,7 @@ func hash(s string) uint32 {
 	h := fnv.New32a()
 	_, err := h.Write([]byte(s))
 	if err != nil {
-		log.Printf("error hashing %s: %v", s, err)
+		logging.L().Error("error hashing key", "key", s, "err", err)
 	}
 	return h.Sum32()
 }
