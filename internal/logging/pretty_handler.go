@@ -24,6 +24,14 @@ type prettyHandler struct {
 	groups     []string
 }
 
+// NewPrettyHandler creates a clean text slog.Handler writing to w using the shared palette.
+func NewPrettyHandler(w io.Writer, level slog.Level, color bool, timeFormat string) slog.Handler {
+	if timeFormat == "" {
+		timeFormat = "15:04:05.000"
+	}
+	return newPrettyHandler(w, level, color, timeFormat)
+}
+
 func newPrettyHandler(w io.Writer, level slog.Level, color bool, timeFormat string) *prettyHandler {
 	return &prettyHandler{
 		mu:         &sync.Mutex{},

@@ -26,6 +26,8 @@ type Config struct {
 
 	// ConsoleOut overrides the terminal writer (defaults to os.Stderr). Intended for tests.
 	ConsoleOut io.Writer
+	// ExtraHandler optionally attaches an additional slog.Handler (e.g. a TUI log ring buffer).
+	ExtraHandler slog.Handler
 }
 
 // DefaultConfig returns the standard defaults: info level, clean text output on console only, auto colors.
@@ -85,6 +87,11 @@ func normalizeColorMode(raw string) (string, error) {
 		return "", fmt.Errorf("unsupported log color mode %q (supported: auto, always, never)", raw)
 	}
 	return mode, nil
+}
+
+// ShouldUseColor reports whether ANSI colors should be enabled for w given mode ("auto", "always", "never").
+func ShouldUseColor(mode string, w io.Writer) bool {
+	return shouldUseColor(mode, w)
 }
 
 func shouldUseColor(mode string, w io.Writer) bool {

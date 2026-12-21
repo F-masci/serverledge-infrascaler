@@ -54,6 +54,10 @@ func Init(cfg Config) (*slog.Logger, func() error, error) {
 		handlers = append(handlers, buildHandler(f, level, format, false, true))
 	}
 
+	if cfg.ExtraHandler != nil {
+		handlers = append(handlers, cfg.ExtraHandler)
+	}
+
 	var rootHandler slog.Handler
 	switch len(handlers) {
 	case 0:

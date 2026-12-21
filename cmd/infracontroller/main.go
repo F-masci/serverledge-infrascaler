@@ -21,6 +21,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/ui"
 	"google.golang.org/grpc"
 )
 
@@ -139,7 +140,23 @@ func main() {
 
 	logCfg := logging.DefaultConfig("ic")
 	logging.RegisterFlags(flag.CommandLine, &logCfg)
+	uiCfg := ui.DefaultConfig()
+	ui.RegisterFlags(flag.CommandLine, &uiCfg)
 	flag.Parse()
+
+	var logBuf *ui.LogBuffer
+	tuiActive := uiCfg.Enabled && ui.IsTTY(os.Stderr)
+	tuiColor := logging.ShouldUseColor(logCfg.Color, os.Stderr)
+	if tuiActive {
+		lvl, err := logging.ParseLevel(logCfg.Level)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid logging configuration: %v\n", err)
+			os.Exit(1)
+		}
+		logBuf = ui.NewLogBuffer(uiCfg.LogLines)
+		logCfg.Console = false
+		logCfg.ExtraHandler = logBuf.Handler(lvl, tuiColor)
+	}
 
 	baseLogger, closeLog, err := logging.Init(logCfg)
 	if err != nil {
@@ -148,9 +165,20 @@ func main() {
 	}
 	defer func() { _ = closeLog() }()
 	logger := baseLogger.With("ring", ringID)
+	if uiCfg.Enabled && !tuiActive {
+		logger.Warn("TUI requested but stderr is not a TTY; falling back to classic logging")
+	}
 
+	var dashboard *ui.Dashboard
 	fatal := func(msg string, args ...any) {
 		logger.Error(msg, args...)
+		if dashboard != nil {
+			dashboard.Stop()
+		} else if tuiActive && logBuf != nil {
+			for _, line := range logBuf.Lines() {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
 		_ = closeLog()
 		os.Exit(1)
 	}
@@ -324,11 +352,24 @@ func main() {
 	)
 	infracontroller.RegisterGRPCService(grpcServer, controller)
 
+	if tuiActive {
+		dashboard = controller.NewDashboard(infracontroller.DashboardMeta{
+			ListenAddr:     listenAddr,
+			ProviderKind:   providerKind,
+			PowerMeterKind: powerMeterKind,
+		}, uiCfg, logBuf, tuiColor)
+		dashboard.Start(context.Background())
+		defer dashboard.Stop()
+	}
+
 	// Shut down the gRPC server gracefully on SIGINT/SIGTERM while letting in-flight work finish.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
+		if dashboard != nil {
+			dashboard.SetStatus("stopping")
+		}
 		logger.Info("received signal; shutting down", "signal", sig.String())
 		grpcServer.GracefulStop()
 	}()

@@ -50,6 +50,11 @@ func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand,
 		return c.storeRejectedLocked(cmd, "no flavor fits remaining quota")
 	}
 
+	c.metrics.scaleOutAccepted++
+	if c.metrics.lastAction != "WAKE" || !c.metrics.lastActionAt.Equal(now) {
+		c.metrics.lastAction = "SCALE_OUT"
+		c.metrics.lastActionAt = now
+	}
 	c.logger.Info("scale-out accepted",
 		"cmd_id", cmd.CommandId,
 		"requested", requested,
@@ -191,6 +196,9 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	}
 
 	c.promoteNodeReady(cmd.CommandId, nodeName, apiURL)
+	c.mu.Lock()
+	c.metrics.scaleOutCompleted++
+	c.mu.Unlock()
 	c.logger.Info("scale-out completed",
 		"cmd_id", cmd.CommandId,
 		"node", nodeName,
@@ -237,6 +245,10 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 	}
 
 	c.promoteNodeReady(cmd.CommandId, ref.NodeName, apiURL)
+	c.mu.Lock()
+	c.metrics.scaleOutCompleted++
+	c.metrics.standbyResumes++
+	c.mu.Unlock()
 	c.logger.Info("standby resume completed",
 		"cmd_id", cmd.CommandId,
 		"node", ref.NodeName,
@@ -319,6 +331,7 @@ func (c *Controller) waitForNodeRegistration(ctx context.Context, nodeName strin
 func (c *Controller) removeNodeAndMarkFailed(commandID, nodeName, reason string) {
 	now := time.Now()
 	c.mu.Lock()
+	c.metrics.scaleOutFailed++
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(nodeName)
 	delete(c.nodes, nodeName)

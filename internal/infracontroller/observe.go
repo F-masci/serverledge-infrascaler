@@ -145,6 +145,12 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		allocCost = 0
 	}
 
+	c.mu.Lock()
+	c.metrics.observeCount++
+	c.metrics.lastEnergyKWh = energyKWh
+	c.metrics.lastAllocCost = allocCost
+	c.mu.Unlock()
+
 	c.logger.Debug("observe ring completed",
 		"reset", resetInterval,
 		"ready", readyCount,

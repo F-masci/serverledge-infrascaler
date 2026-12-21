@@ -84,6 +84,7 @@ type Controller struct {
 	commandBatches map[string]*commandBatchState
 	lastTelemetry  lb.RingTelemetrySnapshot
 	stateVersion   int64
+	metrics        controllerMetrics
 
 	lastTransitionAt time.Time
 	nextNodeSeq      uint64
@@ -284,6 +285,9 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 	switch cmdCopy.Action {
 	case infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD:
 		c.logger.Debug("scaling command HOLD acknowledged", "cmd_id", cmdCopy.CommandId)
+		c.metrics.holdCount++
+		c.metrics.lastAction = "HOLD"
+		c.metrics.lastActionAt = now
 		completedAt := float64(now.UnixNano()) / 1e9
 		res := &infrascalerv1.ScalingResult{
 			Command:      cmdCopy,
@@ -368,6 +372,9 @@ func (c *Controller) WakeRing(_ context.Context, req *infrascalerv1.WakeRingRequ
 		Action:    infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT,
 		Count:     1,
 	}
+	c.metrics.wakeCount++
+	c.metrics.lastAction = "WAKE"
+	c.metrics.lastActionAt = now
 	c.logger.Info("wake-on-demand triggered", "cmd_id", cmd.CommandId)
 	return cloneResult(c.startScaleOutBatchLocked(cmd, 1, now, true)), nil
 }
@@ -470,6 +477,7 @@ func (c *Controller) updateCommandOutcome(commandID string, outcome infrascalerv
 
 // storeRejectedLocked records and returns a REJECTED ScalingResult with reason.
 func (c *Controller) storeRejectedLocked(cmd *infrascalerv1.ScalingCommand, reason string) *infrascalerv1.ScalingResult {
+	c.metrics.rejectedCount++
 	r := reason
 	completedAt := float64(time.Now().UnixNano()) / 1e9
 	res := &infrascalerv1.ScalingResult{

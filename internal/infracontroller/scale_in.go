@@ -60,6 +60,9 @@ func (c *Controller) startScaleInBatchLocked(cmd *infrascalerv1.ScalingCommand, 
 		return c.storeRejectedLocked(cmd, "no eligible ready node for scale-in")
 	}
 
+	c.metrics.scaleInAccepted++
+	c.metrics.lastAction = "SCALE_IN"
+	c.metrics.lastActionAt = now
 	c.logger.Info("scale-in accepted",
 		"cmd_id", cmd.CommandId,
 		"requested", requested,
@@ -151,6 +154,7 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 		}
 		c.stateVersion++
 	}
+	c.metrics.scaleInSuspended++
 	c.mu.Unlock()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, "", ref.NodeName, true)
@@ -187,6 +191,7 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(ref.NodeName)
 	delete(c.nodes, ref.NodeName)
+	c.metrics.standbyExpired++
 	c.stateVersion++
 	c.mu.Unlock()
 	if hadNode {
@@ -211,6 +216,9 @@ func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref
 	termCtx, termCancel := context.WithTimeout(c.bgCtx, 30*time.Second)
 	defer termCancel()
 	if err := c.provider.TerminateNode(termCtx, ref); err != nil {
+		c.mu.Lock()
+		c.metrics.scaleInFailed++
+		c.mu.Unlock()
 		c.logger.Error("node terminate failed", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
 		c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED, fmt.Sprintf("terminate failed: %v", err), ref.NodeName, true)
 		return
@@ -221,6 +229,7 @@ func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(ref.NodeName)
 	delete(c.nodes, ref.NodeName)
+	c.metrics.scaleInTerminated++
 	c.stateVersion++
 	c.mu.Unlock()
 	if hadNode {
