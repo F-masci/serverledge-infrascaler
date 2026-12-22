@@ -119,7 +119,8 @@ func TestWarmCPURejectionPreservesIdleContainer(t *testing.T) {
 	if _, _, err := node.AcquireContainer(f, true); !errors.Is(err, node.OutOfResourcesErr) {
 		t.Fatalf("expected CPU rejection, got %v", err)
 	}
-	if node.WarmStatus()[f.Name] != 2 || !samePoolUsage(readPoolUsage(), beforeRejection) {
+	_, warm := node.StatusSnapshot()
+	if warm[f.Name] != 2 || !samePoolUsage(readPoolUsage(), beforeRejection) {
 		t.Fatal("CPU rejection changed idle inventory or resource accounting")
 	}
 	releaseBlocker()

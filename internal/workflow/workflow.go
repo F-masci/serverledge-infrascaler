@@ -15,7 +15,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/client"
 	"github.com/serverledge-faas/serverledge/internal/config"
-	"github.com/serverledge-faas/serverledge/internal/metrics"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"golang.org/x/exp/slices"
 
 	"github.com/serverledge-faas/serverledge/internal/cache"
@@ -249,9 +249,7 @@ func (wflow *Workflow) ExecuteTask(r *Request, taskToExecute TaskId, input *Task
 		}
 
 		// Update metrics, if enabled
-		if metrics.Enabled {
-			metrics.AddBranchCount(string(task.GetId()), string(nextTaskId))
-		}
+		worker.Default.RecordBranch(string(task.GetId()), string(nextTaskId))
 	case *EndTask:
 		progress.Complete(task.GetId())
 		outputData = input

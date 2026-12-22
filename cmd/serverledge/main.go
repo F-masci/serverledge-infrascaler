@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"runtime"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -97,21 +96,11 @@ func main() {
 
 	// register to etcd, this way server is visible to the others under a given local area
 	myArea := config.GetString(config.REGISTRY_AREA, "ROME")
-	myId := config.GetString(config.REGISTRY_NODE_ID, "")
-	if myId == "" {
-		node.LocalNode = node.NewRandomIdentifier(myArea)
-	} else {
-		node.LocalNode = node.NewIdentifier(
-			myId,
-			myArea,
-			config.GetString(config.MACHINE_TAG, runtime.GOARCH),
-		)
-	}
-
-	myArch := config.GetString(config.NODE_ARCHITECTURE, "")
-	if myArch != "" {
-		node.LocalNode.Arch = myArch // otherwise, the auto-detected value is kept
-	}
+	node.LocalNode = node.NewNodeID(node.NodeID{
+		Area: myArea,
+		Key:  config.GetString(config.REGISTRY_NODE_ID, ""),
+		Arch: config.GetString(config.NODE_ARCHITECTURE, ""),
+	})
 
 	logger := baseLogger.With("scope", node.LocalNode.Key)
 	slog.SetDefault(logger)

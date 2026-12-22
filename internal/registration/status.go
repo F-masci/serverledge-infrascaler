@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // FetchNodeStatus performs a GET /status request against a Serverledge node's base API URL
@@ -35,4 +38,23 @@ func FetchNodeStatus(ctx context.Context, client *http.Client, apiURL string) (*
 		return nil, err
 	}
 	return &info, nil
+}
+
+// PeerStatus builds the shared status payload without sampling host load.
+func PeerStatus() StatusInformation {
+	r, warm := node.StatusSnapshot()
+	draining, active := node.AdmissionState()
+	offloading := worker.OffloadingState(VivaldiClient)
+	return StatusInformation{
+		AvailableWarmContainers: warm,
+		TotalMemory:             r.TotalMemMB,
+		AvailableMemory:         r.AvailableMemory(),
+		FreeMemory:              r.FreeMemory(),
+		TotalCPU:                r.TotalCPUs,
+		UsedCPU:                 r.UsedCPUs,
+		Coordinates:             offloading.Coordinates,
+		AcceptsOffload:          offloading.AcceptsOffload,
+		Draining:                draining,
+		InFlightRequests:        active,
+	}
 }

@@ -469,18 +469,6 @@ func ShutdownAllContainers() {
 
 }
 
-// WarmStatus foreach function returns the corresponding number of warm container available
-func WarmStatus() map[string]int {
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
-	warmPool := make(map[string]int)
-	for funcName, pool := range LocalResources.containerPools {
-		warmPool[funcName] = len(pool.idle)
-	}
-
-	return warmPool
-}
-
 func PrewarmInstances(f *function.Function, count int64, forcePull bool) (int64, error) {
 	var spawned int64 = 0
 	for spawned < count {

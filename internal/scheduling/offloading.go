@@ -105,7 +105,6 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 	r.ExecutionReport = &response.ExecutionReport // switching execution report
 	r.ResponseTime = now.Sub(originalArrivalTime).Seconds()
 	r.OffloadLatency = now.Sub(sendingTime).Seconds() - r.Duration - r.InitTime
-	r.offloaded = true
 
 	return nil
 }

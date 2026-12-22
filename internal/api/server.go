@@ -29,6 +29,7 @@ func StartAPIServer(e *echo.Echo) {
 	e.GET("/function", GetFunctions)
 	e.GET("/poll/:reqId", PollAsyncResult)
 	e.GET("/status", GetServerStatus)
+	e.GET("/monitoring", GetMonitoring)
 	e.POST("/drain", DrainNode)
 	e.GET("/drain", GetDrainStatus)
 	e.POST("/resume", ResumeNode)

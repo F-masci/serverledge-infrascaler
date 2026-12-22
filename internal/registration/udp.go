@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
-	"github.com/serverledge-faas/serverledge/internal/node"
 )
 
 // UDPStatusServer listen for incoming request from other edge-nodes which want to retrieve the status of this server
@@ -52,7 +51,7 @@ func handleUDPConnection(conn *net.UDPConn) {
 		return
 	}
 	//retrieve the current status
-	msgStatus, err := getCurrentStatusInformation()
+	msgStatus, err := json.Marshal(PeerStatus())
 	if err != nil {
 		log.Println(err)
 		msgStatus = []byte("")
@@ -62,32 +61,6 @@ func handleUDPConnection(conn *net.UDPConn) {
 	if err != nil {
 		log.Println(err)
 	}
-}
-
-func getCurrentStatusInformation() (status []byte, err error) {
-	node.LocalResources.RLock()
-	totalMem := node.LocalResources.TotalMemory()
-	totalCPU := node.LocalResources.TotalCPUs()
-	availMem := node.LocalResources.AvailableMemory()
-	freeMem := node.LocalResources.FreeMemory()
-	usedCPU := node.LocalResources.UsedCPUs()
-	node.LocalResources.RUnlock()
-
-	response := StatusInformation{
-		AvailableWarmContainers: node.WarmStatus(),
-		TotalMemory:             totalMem,
-		TotalCPU:                totalCPU,
-		AvailableMemory:         availMem,
-		FreeMemory:              freeMem,
-		UsedCPU:                 usedCPU,
-		Coordinates:             *VivaldiClient.GetCoordinate(),
-		AcceptsOffload:          config.CanAcceptOffload(),
-		Draining:                node.IsDraining(),
-		InFlightRequests:        node.InFlightRequests(),
-	}
-
-	return json.Marshal(response)
-
 }
 
 func statusInfoRequest(peer *NodeRegistration) (info *StatusInformation, duration time.Duration) {

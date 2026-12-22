@@ -9,16 +9,12 @@ import (
 type scheduledRequest struct {
 	*function.Request
 	*function.ExecutionReport
-	offloaded       bool
 	decisionChannel chan schedDecision
 }
 
 type completionNotification struct {
-	failed    bool
-	funcName  string
-	offloaded bool
-	report    function.ExecutionReport
-	cont      *container.Container
+	funcName string
+	report   function.ExecutionReport
 }
 
 // schedDecision wraps a action made by the scheduler.
@@ -35,6 +31,6 @@ type action int64
 
 const (
 	DROP        action = 0
-	EXEC_LOCAL         = 1
-	EXEC_REMOTE        = 2
+	EXEC_LOCAL  action = 1
+	EXEC_REMOTE action = 2
 )

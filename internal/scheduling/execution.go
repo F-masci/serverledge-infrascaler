@@ -144,10 +144,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 
 		node.HandleCompletion(cont, r.Fun)
 		completions <- &completionNotification{
-			funcName:  r.Fun.Name,
-			offloaded: r.offloaded,
-			cont:      cont,
-			failed:    true,
+			funcName: r.Fun.Name,
 		}
 
 		return fmt.Errorf("[%s] Execution failed on container %v: %v ", r, cont.ID, executionErr)
@@ -156,10 +153,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	if response == nil || !response.Success {
 		node.HandleCompletion(cont, r.Fun)
 		completions <- &completionNotification{
-			funcName:  r.Fun.Name,
-			offloaded: r.offloaded,
-			cont:      cont,
-			failed:    true,
+			funcName: r.Fun.Name,
 		}
 
 		return fmt.Errorf("[%s] Function execution failed %v", r, cont.ID)
@@ -169,11 +163,8 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	r.Output = response.Output
 	node.HandleCompletion(cont, r.Fun)
 	completions <- &completionNotification{
-		funcName:  r.Fun.Name,
-		offloaded: r.offloaded,
-		report:    *r.ExecutionReport,
-		cont:      cont,
-		failed:    false,
+		funcName: r.Fun.Name,
+		report:   *r.ExecutionReport,
 	}
 
 	return nil

@@ -106,7 +106,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	node.LocalNode = node.NewRandomIdentifier(myArea)
+	node.LocalNode = node.NewNodeID(node.NodeID{Area: myArea})
 
 	etcdAddr := config.GetString(config.ETCD_ADDRESS, "localhost:2379")
 	if err := registration.RegisterLoadBalancer(); err != nil {

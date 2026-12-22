@@ -180,7 +180,7 @@ func runPlatformTests(m *testing.M) int {
 		viper.Set(config.REG_NEARBY_INTERVAL, 1)
 		viper.Set(config.REG_MONITORING_INTERVAL, 1)
 		node.LocalResources.Init()
-		node.LocalNode = node.NewIdentifier("test-observer", "test-"+*platformProfile, "test")
+		node.LocalNode = node.NewNodeID(node.NodeID{Key: "test-observer", Area: "test-" + *platformProfile, MachineTag: "test"})
 		if err := registration.RegisterNode(); err != nil {
 			log.Printf("Cannot register observer: %v", err)
 			return 1
@@ -230,7 +230,7 @@ func testStartServerledge(isInCloud bool, outboundIP string) (*echo.Echo, error)
 		policy = &scheduling.EdgePolicy{}
 	}
 	myArea := config.GetString(config.REGISTRY_AREA, "ROME")
-	node.LocalNode = node.NewRandomIdentifier(myArea)
+	node.LocalNode = node.NewNodeID(node.NodeID{Area: myArea})
 	if err := registration.RegisterNode(); err != nil {
 		return nil, err
 	}

@@ -8,9 +8,9 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/logging"
-	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 
 	"go.opentelemetry.io/otel/trace"
@@ -61,18 +61,6 @@ func Run(p Policy) {
 			// Resource release (node.HandleCompletion) already ran synchronously in Execute
 			// before notifying completions, so HTTP response headers see updated free resources.
 			p.OnCompletion(f, &c.report)
-
-			if metrics.Enabled && !c.failed {
-				metrics.AddCompletedInvocation(c.funcName, !c.report.IsWarmStart)
-				if !c.offloaded {
-					metrics.AddFunctionDurationValue(c.funcName, c.report.Duration)
-					if !c.report.IsWarmStart {
-						metrics.AddFunctionInitTimeValue(c.funcName, c.report.InitTime)
-					}
-				}
-				outputSize := len(c.report.Result)
-				metrics.AddFunctionOutputSizeValue(c.funcName, float64(outputSize))
-			}
 		}
 	}
 
@@ -80,74 +68,63 @@ func Run(p Policy) {
 
 // SubmitRequest submits a newly arrived request for scheduling and execution
 func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
-	schedRequest := scheduledRequest{
-		Request:         r,
-		ExecutionReport: &function.ExecutionReport{},
-		decisionChannel: make(chan schedDecision, 1)}
-	requests <- &schedRequest
-
-	if telemetry.DefaultTracer != nil {
-		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling start")
-	}
-
-	// wait on channel for scheduling action
-	schedDecision, ok := <-schedRequest.decisionChannel
-	if !ok {
-		return nil, fmt.Errorf("could not schedule the request")
-	}
-	//log.Printf("[%s] Scheduling decision: %v", r, schedDecision)
-
-	if telemetry.DefaultTracer != nil {
-		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling complete")
-	}
-
-	if schedDecision.action == DROP {
-		//log.Printf("[%s] Dropping request", r)
-		node.RecordDrop()
-		return nil, node.OutOfResourcesErr
-	} else if schedDecision.action == EXEC_REMOTE {
-		//log.Printf("Offloading request")
-		node.RecordOffload()
-		err := Offload(&schedRequest, schedDecision.remoteHost)
-		return schedRequest.ExecutionReport, err
-	} else {
-		err := Execute(schedDecision.cont, &schedRequest, schedDecision.useWarm)
-		node.RecordInvocation(schedDecision.useWarm, err == nil)
-		return schedRequest.ExecutionReport, err
-	}
+	return submit(r, false)
 }
 
 // SubmitAsyncRequest submits a newly arrived async request for scheduling and execution
 func SubmitAsyncRequest(r *function.Request) {
-	schedRequest := scheduledRequest{
+	report, err := submit(r, true)
+	if err != nil {
+		publishAsyncResponse(r.Id(), function.Response{Success: false})
+	} else if report != nil {
+		publishAsyncResponse(r.Id(), function.Response{Success: true, ExecutionReport: *report})
+	}
+}
+
+// submit executes the scheduling decision. For async remote offloads it returns
+// (nil, nil) because the remote worker publishes the async response.
+func submit(r *function.Request, async bool) (*function.ExecutionReport, error) {
+	req := &scheduledRequest{
 		Request:         r,
 		ExecutionReport: &function.ExecutionReport{},
-		decisionChannel: make(chan schedDecision, 1)}
-	requests <- &schedRequest // send async request
+		decisionChannel: make(chan schedDecision, 1),
+	}
+	worker.Default.RecordSubmission(async)
+	requests <- req
 
+	if !async && telemetry.DefaultTracer != nil {
+		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling start")
+	}
 	// wait on channel for scheduling action
-	schedDecision, ok := <-schedRequest.decisionChannel
+	decision, ok := <-req.decisionChannel
 	if !ok {
-		publishAsyncResponse(r.Id(), function.Response{Success: false})
-		return
+		return nil, fmt.Errorf("could not schedule the request")
+	}
+	if !async && telemetry.DefaultTracer != nil {
+		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling complete")
 	}
 
-	var err error
-	if schedDecision.action == DROP {
-		publishAsyncResponse(r.Id(), function.Response{Success: false})
-	} else if schedDecision.action == EXEC_REMOTE {
-		//log.Printf("Offloading request\n")
-		err = OffloadAsync(r, schedDecision.remoteHost)
-		if err != nil {
-			publishAsyncResponse(r.Id(), function.Response{Success: false})
+	switch decision.action {
+	case DROP:
+		worker.Default.RecordDrop()
+		return nil, node.OutOfResourcesErr
+	case EXEC_REMOTE:
+		worker.Default.RecordOffload()
+		if async {
+			return nil, OffloadAsync(r, decision.remoteHost)
 		}
-	} else {
-		err = Execute(schedDecision.cont, &schedRequest, schedDecision.useWarm)
-		if err != nil {
-			publishAsyncResponse(r.Id(), function.Response{Success: false})
-			return
-		}
-		publishAsyncResponse(r.Id(), function.Response{Success: true, ExecutionReport: *schedRequest.ExecutionReport})
+		err := Offload(req, decision.remoteHost)
+		return req.ExecutionReport, err
+	case EXEC_LOCAL:
+		err := Execute(decision.cont, req, decision.useWarm)
+		worker.Default.RecordExecution(worker.Execution{
+			Area: node.LocalNode.Area, Function: r.Fun.Name,
+			Warm: decision.useWarm, Success: err == nil,
+			Duration: req.Duration, InitTime: req.InitTime, OutputBytes: len(req.Result),
+		})
+		return req.ExecutionReport, err
+	default:
+		return nil, fmt.Errorf("unknown scheduling action: %d", decision.action)
 	}
 }
 

@@ -21,22 +21,28 @@ type NodeID struct {
 	MachineTag string
 }
 
+// LocalNode is assigned once at startup, before registration and concurrent access.
 var LocalNode NodeID
 
 func (n NodeID) String() string {
 	return fmt.Sprintf("(%s)%s - %s", n.Area, n.Key, n.MachineTag)
 }
 
-func NewRandomIdentifier(area string) NodeID {
-	id := shortuuid.New() + strconv.FormatInt(time.Now().UnixNano(), 10)
-	arch := runtime.GOARCH
-	tag := config.GetString(config.MACHINE_TAG, arch) // default = arch
-	return NodeID{Area: area, Key: id, Arch: arch, MachineTag: tag}
-}
-
-func NewIdentifier(id, area, tag string) NodeID {
-	arch := runtime.GOARCH
-	return NodeID{Area: area, Key: id, Arch: arch, MachineTag: tag}
+// NewNodeID resolves defaults before the identity is published to other goroutines.
+func NewNodeID(id NodeID) NodeID {
+	if id.Key == "" {
+		id.Key = shortuuid.New() + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	if id.Arch == "" {
+		id.Arch = runtime.GOARCH
+	}
+	if id.MachineTag == "" {
+		id.MachineTag = config.GetString(config.MACHINE_TAG, runtime.GOARCH)
+	}
+	if id.MachineTag == "" {
+		id.MachineTag = id.Arch
+	}
+	return id
 }
 
 type Resources struct {

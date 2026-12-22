@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"path"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,22 +82,6 @@ func registerToEtcd(target registrationTarget) error {
 	leaseMu.Unlock()
 
 	registeredLocalIP := config.GetString(config.API_IP, defaultAddressStr)
-	arch := node.LocalNode.Arch
-	if arch == "" {
-		arch = runtime.GOARCH
-	}
-
-	machineTag := node.LocalNode.MachineTag
-	if machineTag == "" {
-		machineTag = config.GetString(config.MACHINE_TAG, arch)
-	}
-	if machineTag == "" {
-		machineTag = arch
-	}
-
-	node.LocalNode.Arch = arch
-	node.LocalNode.MachineTag = machineTag
-
 	reg := &NodeRegistration{
 		NodeID:    node.LocalNode,
 		IPAddress: registeredLocalIP,
@@ -106,7 +89,7 @@ func registerToEtcd(target registrationTarget) error {
 	target.configure(reg)
 	SelfRegistration = reg
 
-	payload := fmt.Sprintf("%s;%d;%d;%s;%s", reg.IPAddress, reg.APIPort, reg.UDPPort, arch, machineTag)
+	payload := fmt.Sprintf("%s;%d;%d;%s;%s", reg.IPAddress, reg.APIPort, reg.UDPPort, reg.Arch, reg.MachineTag)
 	if reg.HoldTimeoutS > 0 {
 		payload = fmt.Sprintf("%s;%g", payload, reg.HoldTimeoutS)
 	}

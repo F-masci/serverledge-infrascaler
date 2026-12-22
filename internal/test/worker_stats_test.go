@@ -1,0 +1,71 @@
+package test
+
+import (
+	"sync"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
+)
+
+// A successful cold start contributes to both views. A failed one is only
+// visible in runtime totals.
+func TestConcurrentWorkerStats(t *testing.T) {
+	store := worker.NewStore()
+	registry := prometheus.NewPedanticRegistry()
+	registry.MustRegister(store.Collectors()...)
+	store.RecordExecution(worker.Execution{Function: "disabled", Success: true, Warm: true})
+	store.EnableDetails(true)
+	store.RecordBranch("start", "end")
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			store.RecordHTTPAdmission(i%2 == 0)
+			store.RecordSubmission(i%2 == 0)
+			store.RecordExecution(worker.Execution{Area: "ROME", Function: "hello", Warm: i%2 == 0, Success: i%4 != 3, Duration: 0.25, InitTime: 0.125, OutputBytes: 8})
+			store.Snapshot(worker.Resources{}, nil, false, 0)
+		}(i)
+	}
+	wg.Wait()
+	s := store.Snapshot(worker.Resources{}, nil, false, 0)
+	if s.Admission.HTTPReceived != 100 || s.Admission.HTTPAdmitted != 50 || s.Admission.DrainRejections != 50 || s.Scheduling.SyncSubmissions != 50 || s.Scheduling.AsyncSubmissions != 50 ||
+		s.Executions.InvocationsOK != 76 || s.Executions.InvocationsFail != 25 || s.Executions.WarmStarts != 51 || s.Executions.ColdStarts != 50 {
+		t.Fatalf("unexpected runtime totals: %+v", s)
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counters := map[string]float64{"completed_count": 75, "cold_starts_count": 25, "branch_count": 1}
+	histograms := map[string]struct {
+		count   uint64
+		sum     float64
+		buckets int
+	}{
+		"execution_time": {75, 75 * 0.25, 15},
+		"init_time":      {25, 25 * 0.125, len(prometheus.DefBuckets)},
+		"output_size":    {75, 75 * 8, len(prometheus.DefBuckets)},
+	}
+	if len(families) != len(counters)+len(histograms) {
+		t.Fatalf("unexpected metrics: %v", families)
+	}
+	for _, f := range families {
+		if len(f.Metric) != 1 {
+			t.Fatalf("unexpected series: %v", f)
+		}
+		m := f.Metric[0]
+		if want, ok := counters[f.GetName()]; ok {
+			if m.GetCounter().GetValue() != want {
+				t.Errorf("unexpected counter: %v", f)
+			}
+		} else {
+			want, ok := histograms[f.GetName()]
+			h := m.GetHistogram()
+			if !ok || h.GetSampleCount() != want.count || h.GetSampleSum() != want.sum || len(h.GetBucket()) != want.buckets {
+				t.Errorf("unexpected histogram: %v", f)
+			}
+		}
+	}
+}

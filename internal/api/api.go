@@ -16,20 +16,18 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/client"
-	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
 	"github.com/serverledge-faas/serverledge/utils"
 
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/hexablock/vivaldi"
 	"github.com/labstack/echo/v4"
-	"github.com/mikoim/go-loadavg"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 )
 
@@ -57,7 +55,9 @@ func GetFunctions(c echo.Context) error {
 // InvokeFunction handles a function invocation request.
 func InvokeFunction(c echo.Context) error {
 
-	if !node.TryAcquireRequest() {
+	admitted := node.TryAcquireRequest()
+	worker.Default.RecordHTTPAdmission(admitted)
+	if !admitted {
 		return c.String(http.StatusServiceUnavailable, "Node is draining")
 	}
 
@@ -113,10 +113,9 @@ func InvokeFunction(c echo.Context) error {
 		// These headers will be used by the Load Balancer (if there is one), to get fresh updates on the free
 		// memory of each node after the execution of every function.
 		c.Response().Header().Set("Serverledge-Node-Name", node.LocalNode.Key)
-		node.LocalResources.RLock()
-		freeMem := node.LocalResources.AvailableMemory()
-		freeCPU := node.LocalResources.AvailableCPUs()
-		node.LocalResources.RUnlock()
+		allocation := node.AllocationSnapshot()
+		freeMem := allocation.AvailableMemory()
+		freeCPU := allocation.AvailableCPUs()
 		c.Response().Header().Set("Serverledge-Free-Mem", fmt.Sprintf("%d", freeMem))
 		c.Response().Header().Set("Serverledge-Timestamp", fmt.Sprintf("%d", time.Now().Unix()))
 		c.Response().Header().Set("Serverledge-Free-CPU", fmt.Sprintf("%f", freeCPU))
@@ -340,63 +339,13 @@ func DeleteFunction(c echo.Context) error {
 
 // GetServerStatus simple api to check the current server status
 func GetServerStatus(c echo.Context) error {
-
-	// THE ORDER IN WHICH THESE DATA IS GATHERED AND THE USE OF THE RLock and RUnlock ARE MEANT TO PREVENT A
-	// DEADLOCK THAT WAS AFFECTING THIS PORTION OF THE CODE:
-	// As stated in the docs: RLock locks rw for reading.
-	// It should not be used for recursive read locking; a blocked Lock call excludes new readers from acquiring the lock.
-	// Since AcquireWarmContainer uses a full Lock() on LocalResources, asking for a recursive lock here leads to a deadlock in high
-	// concurrency scenarios. In fact, node.WarmStatus uses a RLock on Local resources, same as what used to do this function
-	// in the very first lines. So it would ask for the lock a first time from GetServerStatus, and again for in WarmStatus.
-	// If AcquireWarmContainer would ask for the Lock() after the first RLock here, but before the second RLock in WarmStatus
-	// no one was able to actually use LocalResources anymore, neither for writing nor for reading, resulting in a deadlock.
-
-	// With this order of execution, we are sure that the lock is never taken recursively, avoiding said deadlock.
-
-	warmStatus := node.WarmStatus()
-
-	// VivaldiClient is only initialized by registration.StartMonitoring().
-	// Guard against nil to avoid a nil-pointer panic if /status is queried
-	// before monitoring starts or in isolated unit tests (falling back to
-	// the zero-value coordinate).
-	var coords vivaldi.Coordinate
-	if registration.VivaldiClient != nil {
-		coords = *registration.VivaldiClient.GetCoordinate()
+	response := registration.PeerStatus()
+	avg, err := worker.LoadAverage()
+	if err != nil {
+		avg = []float64{-1, -1, -1}
 	}
-
-	loadAvg, err := loadavg.Parse()
-	loadAvgValues := []float64{-1.0, -1.0, -1.0}
-	if err == nil {
-		loadAvgValues = []float64{loadAvg.LoadAverage1, loadAvg.LoadAverage5, loadAvg.LoadAverage10}
-	}
-
-	node.LocalResources.RLock()
-	totalMem := node.LocalResources.TotalMemory()
-	availMem := node.LocalResources.AvailableMemory()
-	freeMem := node.LocalResources.FreeMemory()
-	totalCPU := node.LocalResources.TotalCPUs()
-	usedCPU := node.LocalResources.UsedCPUs()
-	node.LocalResources.RUnlock()
-
-	draining := node.IsDraining()
-	inFlight := node.InFlightRequests()
-
-	// TODO: use a different type
-	response := registration.StatusInformation{
-		AvailableWarmContainers: warmStatus,
-		TotalMemory:             totalMem,
-		AvailableMemory:         availMem,
-		FreeMemory:              freeMem,
-		TotalCPU:                totalCPU,
-		UsedCPU:                 usedCPU,
-		Coordinates:             coords,
-		LoadAvg:                 loadAvgValues,
-		LastUpdateTime:          time.Now().Unix(),
-		AcceptsOffload:          config.CanAcceptOffload(),
-		Draining:                draining,
-		InFlightRequests:        inFlight,
-	}
-
+	response.LoadAvg = avg
+	response.LastUpdateTime = time.Now().Unix()
 	return c.JSON(http.StatusOK, response)
 }
 

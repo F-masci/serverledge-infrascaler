@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/serverledge-faas/serverledge/internal/registration"
 	"log"
 	"os"
 	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 
 	promapi "github.com/prometheus/client_golang/api"
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
@@ -171,14 +172,14 @@ func MetricsRetriever() {
 		select {
 		case <-ticker.C:
 
-			query := fmt.Sprintf("%s_sum{}/%s_count{}", OUTPUT_SIZE, OUTPUT_SIZE)
+			query := fmt.Sprintf("%s_sum{}/%s_count{}", worker.OUTPUT_SIZE, worker.OUTPUT_SIZE)
 			avgOutputSize, err := retrieveByFunction(query, api, ctx)
 			if err != nil {
 				log.Printf("Error in retrieveByFunction: %v", err)
 			}
 			retrievedMetrics.AvgOutputSize = avgOutputSize
 
-			query = fmt.Sprintf("%s{}", BRANCH_COUNT)
+			query = fmt.Sprintf("%s{}", worker.BRANCH_COUNT)
 			frequencyPerTaskAndNextOne, err := retrieveByTaskAndNextTask(query, api, ctx)
 			if err != nil {
 				log.Printf("Error in retrieveByTaskAndNextTask: %v\n", err)
@@ -188,7 +189,7 @@ func MetricsRetriever() {
 			// Execution time on Edge peers
 			localArea := registration.SelfRegistration.Area
 			query = fmt.Sprintf("%s_sum{node=~\"\\\\(%s\\\\).*\"}/%s_count{node=~\"\\\\(%s\\\\).*\"}",
-				EXECUTION_TIME, localArea, EXECUTION_TIME, localArea)
+				worker.EXECUTION_TIME, localArea, worker.EXECUTION_TIME, localArea)
 			avgFunDurationAllNodes, err := retrieveByFunctionAndNode(query, api, ctx)
 			if err != nil {
 				log.Printf("Error in retrieveByFunction: %v", err)
@@ -196,7 +197,7 @@ func MetricsRetriever() {
 			retrievedMetrics.AvgEdgeExecutionTime = avgFunDurationAllNodes
 
 			query = fmt.Sprintf("%s_sum{node=~\"\\\\(%s\\\\).*\"}/%s_count{node=~\"\\\\(%s\\\\).*\"}",
-				INITIALIZATION_TIME, localArea, INITIALIZATION_TIME, localArea)
+				worker.INITIALIZATION_TIME, localArea, worker.INITIALIZATION_TIME, localArea)
 			avgInitTimeAllNodes, err := retrieveByFunctionAndNode(query, api, ctx)
 			if err != nil {
 				log.Printf("Error in retrieveByFunction: %v", err)
@@ -204,7 +205,7 @@ func MetricsRetriever() {
 			retrievedMetrics.AvgEdgeInitTime = avgInitTimeAllNodes
 
 			query = fmt.Sprintf("%s{node=~\"\\\\(%s\\\\).*\"}/%s{node=~\"\\\\(%s\\\\).*\"}",
-				COLD_STARTS, localArea, COMPLETIONS, localArea)
+				worker.COLD_STARTS, localArea, worker.COMPLETIONS, localArea)
 			coldStartProbPerFunction, err := retrieveByFunctionAndNode(query, api, ctx)
 			if err != nil {
 				log.Printf("Error in retrieveByFunction: %v", err)
@@ -214,7 +215,7 @@ func MetricsRetriever() {
 			// CLOUD
 			cloudArea := config.GetString(config.REGISTRY_REMOTE_AREA, "")
 			if cloudArea != "" {
-				query = fmt.Sprintf("%s{area=\"%s\"}/%s{area=\"%s\"}", COLD_STARTS, cloudArea, COMPLETIONS, cloudArea)
+				query = fmt.Sprintf("%s{area=\"%s\"}/%s{area=\"%s\"}", worker.COLD_STARTS, cloudArea, worker.COMPLETIONS, cloudArea)
 				coldStartProbPerFunction, err := retrieveByFunction(query, api, ctx)
 				if err != nil {
 					log.Printf("Error in retrieveByFunction: %v", err)
@@ -222,7 +223,7 @@ func MetricsRetriever() {
 				retrievedMetrics.RemoteColdStartProbability = coldStartProbPerFunction
 
 				query = fmt.Sprintf("%s_sum{node=~\"\\\\(%s\\\\).*\"}/%s_count{node=~\"\\\\(%s\\\\).*\"}",
-					EXECUTION_TIME, cloudArea, EXECUTION_TIME, cloudArea)
+					worker.EXECUTION_TIME, cloudArea, worker.EXECUTION_TIME, cloudArea)
 				avgFunDuration, err := retrieveByFunction(query, api, ctx)
 				if err != nil {
 					log.Printf("Error in retrieveByFunction: %v", err)
@@ -230,7 +231,7 @@ func MetricsRetriever() {
 				retrievedMetrics.AvgRemoteExecutionTime = avgFunDuration
 
 				query = fmt.Sprintf("%s_sum{node=~\"\\\\(%s\\\\).*\"}/%s_count{node=~\"\\\\(%s\\\\).*\"}",
-					INITIALIZATION_TIME, cloudArea, INITIALIZATION_TIME, cloudArea)
+					worker.INITIALIZATION_TIME, cloudArea, worker.INITIALIZATION_TIME, cloudArea)
 				avgInitTime, err := retrieveByFunction(query, api, ctx)
 				if err != nil {
 					log.Printf("Error in retrieveByFunction: %v", err)

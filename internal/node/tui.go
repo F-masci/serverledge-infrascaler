@@ -48,41 +48,41 @@ func nodeDashboardSections() []ui.Section {
 	s := Stats()
 
 	stateText := "active"
-	if s.Draining {
+	if s.Admission.Draining {
 		stateText = "DRAINING"
 	}
 
 	cpuPct := 0.0
-	if s.TotalCPUs > 0 {
-		cpuPct = (s.UsedCPUs / s.TotalCPUs) * 100.0
+	if s.Resources.TotalCPUs > 0 {
+		cpuPct = (s.Resources.UsedCPUs / s.Resources.TotalCPUs) * 100.0
 	}
 	memPct := 0.0
-	if s.TotalMemMB > 0 {
-		memPct = (float64(s.BusyMemMB) / float64(s.TotalMemMB)) * 100.0
+	if s.Resources.TotalMemMB > 0 {
+		memPct = (float64(s.Resources.BusyMemMB) / float64(s.Resources.TotalMemMB)) * 100.0
 	}
 
-	totalInv := s.InvocationsOK + s.InvocationsFail
+	totalInv := s.Executions.InvocationsOK + s.Executions.InvocationsFail
 	coldPct := 0.0
 	if totalInv > 0 {
-		coldPct = (float64(s.ColdStarts) / float64(totalInv)) * 100.0
+		coldPct = (float64(s.Executions.ColdStarts) / float64(totalInv)) * 100.0
 	}
 
 	sec := ui.Section{
 		Title: "Node & Pool",
 		Items: []ui.KV{
-			{Key: "State", Value: fmt.Sprintf("%s · in-flight %d", stateText, s.InFlight)},
-			{Key: "Containers", Value: fmt.Sprintf("%d busy · %d warm", s.BusyContainers, s.WarmContainers)},
-			{Key: "CPU", Value: fmt.Sprintf("%.2f / %.2f (%.1f%%)", s.UsedCPUs, s.TotalCPUs, cpuPct)},
-			{Key: "Memory", Value: fmt.Sprintf("%d (+%d warm) / %d MB (%.1f%%)", s.BusyMemMB, s.WarmMemMB, s.TotalMemMB, memPct)},
-			{Key: "Invocations", Value: fmt.Sprintf("%d ok · %d fail · %d drop · %d offload", s.InvocationsOK, s.InvocationsFail, s.Drops, s.Offloads)},
-			{Key: "Starts", Value: fmt.Sprintf("%d warm · %d cold (%.1f%%)", s.WarmStarts, s.ColdStarts, coldPct)},
+			{Key: "State", Value: fmt.Sprintf("%s · in-flight %d", stateText, s.Admission.InFlight)},
+			{Key: "Containers", Value: fmt.Sprintf("%d busy · %d warm", s.Containers.BusyContainers, s.Containers.WarmContainers)},
+			{Key: "CPU", Value: fmt.Sprintf("%.2f / %.2f (%.1f%%)", s.Resources.UsedCPUs, s.Resources.TotalCPUs, cpuPct)},
+			{Key: "Memory", Value: fmt.Sprintf("%d (+%d warm) / %d MB (%.1f%%)", s.Resources.BusyMemMB, s.Resources.WarmMemMB, s.Resources.TotalMemMB, memPct)},
+			{Key: "Invocations", Value: fmt.Sprintf("%d ok · %d fail · %d drop · %d offload", s.Executions.InvocationsOK, s.Executions.InvocationsFail, s.Scheduling.Drops, s.Scheduling.Offloads)},
+			{Key: "Starts", Value: fmt.Sprintf("%d warm · %d cold (%.1f%%)", s.Executions.WarmStarts, s.Executions.ColdStarts, coldPct)},
 		},
 	}
 
-	if len(s.Pools) > 0 {
-		lines := make([]string, 0, len(s.Pools)+1)
+	if len(s.Containers.Pools) > 0 {
+		lines := make([]string, 0, len(s.Containers.Pools)+1)
 		lines = append(lines, "")
-		for _, p := range s.Pools {
+		for _, p := range s.Containers.Pools {
 			lines = append(lines, fmt.Sprintf("• %s: %d busy · %d warm", p.Function, p.Busy, p.Warm))
 		}
 		sec.Lines = lines

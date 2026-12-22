@@ -94,6 +94,22 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 	t.Cleanup(api.ResetDrainControllerForTest)
 
 	e := echo.New()
+	identity := func() node.NodeID {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if err := api.GetMonitoring(e.NewContext(httptest.NewRequest(http.MethodGet, "/monitoring", nil), rec)); err != nil {
+			t.Fatal(err)
+		}
+		var snapshot api.WorkerSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return node.NodeID{Key: snapshot.NodeID, Area: snapshot.Area, Arch: snapshot.Architecture, MachineTag: snapshot.MachineTag}
+	}
+	before := identity()
+	if before != node.LocalNode || before.Arch == "" || before.MachineTag == "" {
+		t.Fatalf("invalid worker identity: %+v", before)
+	}
 
 	// Simulate an active in-flight request before triggering POST /drain.
 	if !node.TryAcquireRequest() {
@@ -183,6 +199,9 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 	if resumeRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from POST /resume, got %d: %s", resumeRec.Code, resumeRec.Body.String())
 	}
+	if after := identity(); after != before {
+		t.Fatalf("identity changed after resume: %+v -> %+v", before, after)
+	}
 	if node.IsDraining() {
 		t.Fatal("expected node.IsDraining() to be false after POST /resume")
 	}
@@ -246,4 +265,3 @@ func TestWatchAreaNodesNotifiesOnWorkerChangesAndIgnoresLB(t *testing.T) {
 		t.Fatal("timed out waiting for WatchAreaNodes event on worker DELETE")
 	}
 }
-

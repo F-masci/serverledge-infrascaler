@@ -1,0 +1,158 @@
+// Package worker owns worker telemetry. Scheduling and resource ownership stay in node.
+package worker
+
+import (
+	"sort"
+	"sync/atomic"
+)
+
+// Store collects process-wide events. Create an isolated instance with NewStore.
+type Store struct {
+	series                                      *series
+	details                                     atomic.Bool
+	httpReceived, httpAdmitted, drainRejections atomic.Int64
+	syncSubmissions, asyncSubmissions           atomic.Int64
+	invocationsOK                               atomic.Int64
+	invocationsFail                             atomic.Int64
+	warmStarts                                  atomic.Int64
+	coldStarts                                  atomic.Int64
+	drops                                       atomic.Int64
+	offloads                                    atomic.Int64
+}
+
+var Default = NewStore()
+
+func NewStore() *Store { return &Store{series: newSeries()} }
+
+// RecordHTTPAdmission counts /invoke attempts before function and payload validation.
+func (s *Store) RecordHTTPAdmission(admitted bool) {
+	s.httpReceived.Add(1)
+	if admitted {
+		s.httpAdmitted.Add(1)
+	} else {
+		s.drainRejections.Add(1)
+	}
+}
+
+// RecordSubmission counts scheduler entries, including internal workflow tasks.
+func (s *Store) RecordSubmission(async bool) {
+	if async {
+		s.asyncSubmissions.Add(1)
+	} else {
+		s.syncSubmissions.Add(1)
+	}
+}
+
+// recordInvocation updates live invocation and warm/cold start counters.
+func (s *Store) recordInvocation(warm bool, succeeded bool) {
+	if succeeded {
+		s.invocationsOK.Add(1)
+	} else {
+		s.invocationsFail.Add(1)
+	}
+	if warm {
+		s.warmStarts.Add(1)
+	} else {
+		s.coldStarts.Add(1)
+	}
+}
+
+// RecordDrop increments the dropped invocation counter.
+func (s *Store) RecordDrop() {
+	s.drops.Add(1)
+}
+
+// RecordOffload increments the offloaded invocation counter.
+func (s *Store) RecordOffload() {
+	s.offloads.Add(1)
+}
+
+// PoolSummary holds live busy/warm container counts for a single function pool.
+type PoolSummary struct {
+	Function   string
+	Busy, Warm int
+}
+
+type Admission struct {
+	HTTPReceived, HTTPAdmitted, DrainRejections int64
+	Draining                                    bool
+	InFlight                                    int64
+}
+
+type Scheduling struct {
+	SyncSubmissions, AsyncSubmissions int64
+	Drops, Offloads                   int64
+}
+
+type Executions struct {
+	InvocationsOK, InvocationsFail int64
+	WarmStarts, ColdStarts         int64
+}
+
+type Containers struct {
+	BusyContainers, WarmContainers int
+	Pools                          []PoolSummary
+}
+
+// RuntimeStats is a thread-safe live snapshot of the worker node's resources, pools, and counters.
+type RuntimeStats struct {
+	Admission  Admission
+	Scheduling Scheduling
+	Executions Executions
+	Resources  Resources
+	Containers Containers
+}
+
+// Resources is a point-in-time view of scheduler allocations.
+type Resources struct {
+	TotalCPUs, UsedCPUs              float64
+	TotalMemMB, BusyMemMB, WarmMemMB int64
+}
+
+func (r Resources) AvailableMemory() int64 { return r.TotalMemMB - r.BusyMemMB }
+func (r Resources) FreeMemory() int64      { return r.AvailableMemory() - r.WarmMemMB }
+func (r Resources) AvailableCPUs() float64 { return r.TotalCPUs - r.UsedCPUs }
+
+func (s *Store) Admission(draining bool, active int64) Admission {
+	return Admission{
+		HTTPReceived: s.httpReceived.Load(), HTTPAdmitted: s.httpAdmitted.Load(),
+		DrainRejections: s.drainRejections.Load(), Draining: draining, InFlight: active,
+	}
+}
+
+func (s *Store) Scheduling() Scheduling {
+	return Scheduling{
+		SyncSubmissions: s.syncSubmissions.Load(), AsyncSubmissions: s.asyncSubmissions.Load(),
+		Drops: s.drops.Load(), Offloads: s.offloads.Load(),
+	}
+}
+
+func (s *Store) Executions() Executions {
+	return Executions{
+		InvocationsOK: s.invocationsOK.Load(), InvocationsFail: s.invocationsFail.Load(),
+		WarmStarts: s.warmStarts.Load(), ColdStarts: s.coldStarts.Load(),
+	}
+}
+
+// Snapshot takes ownership of a detached pool list.
+func (s *Store) Snapshot(r Resources, pools []PoolSummary, draining bool, inFlight int64) RuntimeStats {
+	busyTotal, warmTotal := 0, 0
+	active := pools[:0]
+	for _, p := range pools {
+		busyTotal += p.Busy
+		warmTotal += p.Warm
+		if p.Busy+p.Warm > 0 {
+			active = append(active, p)
+		}
+	}
+	pools = active
+	sort.Slice(pools, func(i, j int) bool { return pools[i].Function < pools[j].Function })
+
+	return RuntimeStats{
+		Admission:  s.Admission(draining, inFlight),
+		Scheduling: s.Scheduling(),
+		Executions: s.Executions(),
+		Resources:  r,
+		Containers: Containers{BusyContainers: busyTotal, WarmContainers: warmTotal, Pools: pools},
+	}
+}

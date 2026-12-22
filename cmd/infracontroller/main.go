@@ -171,11 +171,7 @@ func main() {
 
 	// Register this Infra Controller in etcd under registry/<area>/__ic/<ring_id>/<key>
 	// just like the Load Balancer registers under __lb.
-	node.LocalNode = node.NewRandomIdentifier(area)
-	node.LocalNode.MachineTag = ringID
-	if arch != "" {
-		node.LocalNode.Arch = arch
-	}
+	node.LocalNode = node.NewNodeID(node.NodeID{Area: area, MachineTag: ringID, Arch: arch})
 	grpcPort := parseListenPort(listenAddr)
 	if err := registration.RegisterInfraController(grpcPort, holdTimeout.Seconds()); err != nil {
 		fatal("failed to register in etcd", "etcd", etcdAddr, "err", err)
