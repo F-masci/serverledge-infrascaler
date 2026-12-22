@@ -164,21 +164,34 @@ func (c *Controller) Close() {
 	c.logger.Debug("controller closed")
 }
 
-// SyncInitialNodes discovers already-registered worker nodes in etcd for this ring
-// and imports them into the controller's state machine as READY.
-func (c *Controller) SyncInitialNodes(_ context.Context) error {
+// SyncNodes discovers worker nodes registered in etcd for this ring,
+// imports new ones into the controller's state machine as READY, and prunes READY nodes
+// that are no longer registered in etcd (e.g. externally terminated or lease-expired).
+func (c *Controller) SyncNodes(_ context.Context) error {
 	discovered, err := c.listRingNodesFromEtcd()
 	if err != nil {
 		return err
 	}
 
+	discoveredSet := make(map[string]struct{}, len(discovered))
+	for _, n := range discovered {
+		discoveredSet[n.Key] = struct{}{}
+	}
+
+	type retiredNode struct {
+		pSample power.NodeSample
+		cSample cost.NodeSample
+	}
+
 	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	c.advanceMetersLocked(now)
 	changed := false
 	imported := 0
+	removed := 0
+	var retired []retiredNode
+
 	for _, n := range discovered {
 		apiURL := n.APIUrl()
 		if existing, ok := c.nodes[n.Key]; ok {
@@ -212,12 +225,67 @@ func (c *Controller) SyncInitialNodes(_ context.Context) error {
 			"memory_mb", flavor.MemoryMB,
 		)
 	}
+
+	// Prune READY nodes that disappeared from etcd (external shutdown, crash, or expired lease).
+	// Nodes in PROVISIONING, DRAINING, or STANDBY are legitimately absent from etcd and are preserved.
+	for key, n := range c.nodes {
+		if n.State != NodeStateReady {
+			continue
+		}
+		if _, stillPresent := discoveredSet[key]; stillPresent {
+			continue
+		}
+		pSample, cSample, hadNode := c.nodeSamplesLocked(key)
+		delete(c.nodes, key)
+		if hadNode {
+			retired = append(retired, retiredNode{pSample: pSample, cSample: cSample})
+		}
+		changed = true
+		removed++
+		c.logger.Info("node disappeared from etcd; removed from ring", "node", key)
+	}
+
 	if changed {
 		c.stateVersion++
 	} else {
-		c.logger.Debug("etcd discovery sync checked", "discovered", len(discovered), "imported", imported)
+		c.logger.Debug("etcd discovery sync checked", "discovered", len(discovered), "imported", imported, "removed", removed)
+	}
+	c.mu.Unlock()
+
+	for _, r := range retired {
+		c.powerTracker.RetireNode(c.bgCtx, now, r.pSample)
+		c.costTracker.RetireNode(c.bgCtx, now, r.cSample)
 	}
 	return nil
+}
+
+// StartEtcdWatch launches a background goroutine watching worker node PUT/DELETE events
+// in etcd for this controller's area and immediately reconciling membership via SyncNodes.
+func (c *Controller) StartEtcdWatch() {
+	watchEvents, err := registration.WatchAreaNodes(c.bgCtx, c.cfg.Area)
+	if err != nil {
+		c.logger.Warn("cannot start etcd node watch; membership will sync on ObserveRing", "err", err)
+		return
+	}
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		for {
+			select {
+			case <-c.bgCtx.Done():
+				return
+			case _, ok := <-watchEvents:
+				if !ok {
+					return
+				}
+				c.logger.Debug("node membership change detected via etcd watch")
+				if err := c.SyncNodes(c.bgCtx); err != nil {
+					c.logger.Warn("etcd sync after watch event failed", "err", err)
+				}
+			}
+		}
+	}()
 }
 
 // listRingNodesFromEtcd queries etcd for all worker nodes registered in c.cfg.Area

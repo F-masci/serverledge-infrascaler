@@ -2,11 +2,11 @@ package scheduling
 
 import (
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/executor"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/profiling"
 )
@@ -16,7 +16,11 @@ const HANDLER_DIR = "/app"
 // Execute serves a request on the specified container.
 func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error {
 
-	log.Printf("[%s] Executing on container: %v", r.Fun, cont.ID)
+	logging.L().Debug("executing function on container",
+		"function", r.Fun.Name,
+		"container_id", cont.ID,
+		"warm", isWarm,
+	)
 
 	var req executor.InvocationRequest
 	if r.Fun.Runtime == container.CUSTOM_RUNTIME {
@@ -125,7 +129,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	// Consequently a filesystem write cannot keep the container unavailable.
 	defer func() {
 		if err := profiling.ExportInvocationSample(sample); err != nil {
-			log.Printf("[PROFILING] event=sample_export_failed request_id=%q function=%s error=%q", r.Id(), r.Fun.Name, err.Error())
+			logging.L().Warn("profiling sample export failed", "req_id", r.Id(), "function", r.Fun.Name, "err", err)
 		}
 	}()
 
@@ -133,9 +137,9 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 		logs, errLog := container.GetLog(cont.ID)
 
 		if errLog == nil {
-			fmt.Println(logs)
+			logging.L().Debug("container execution output", "container_id", cont.ID, "logs", logs)
 		} else {
-			fmt.Printf("Failed to get log: %v\n", errLog)
+			logging.L().Warn("failed to fetch container logs", "container_id", cont.ID, "err", errLog)
 		}
 
 		node.HandleCompletion(cont, r.Fun)

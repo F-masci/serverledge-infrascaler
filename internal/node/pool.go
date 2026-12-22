@@ -2,13 +2,13 @@ package node
 
 import (
 	"errors"
-	"log"
 	"math"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 )
 
 type ContainerPool struct {
@@ -100,7 +100,7 @@ func acquireWarmContainer(f *function.Function) (*container.Container, error) {
 		c, found := fp.getReusableContainer(f.MaxConcurrency)
 		if found {
 			c.RequestsCount += 1
-			log.Printf("Re-Using busy %s for %s. ", c.ID, f)
+			logging.L().Debug("reusing busy container", "container_id", c.ID, "function", f.Name)
 			return c, nil
 		}
 	}
@@ -121,7 +121,7 @@ func acquireWarmContainer(f *function.Function) (*container.Container, error) {
 	c.RequestsCount = 1
 	fp.busy = append(fp.busy, c)
 
-	log.Printf("Using warm %s for %s. Now: %v", c.ID, f, &LocalResources)
+	logging.L().Debug("acquired warm container", "container_id", c.ID, "function", f.Name, "resources", LocalResources.String())
 	return c, nil
 }
 
@@ -163,7 +163,7 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 		}
 
 		if idx == -1 {
-			log.Println("Failed to release a container! Not found in busy pool.")
+			logging.L().Warn("failed to release container; not found in busy pool", "container_id", cont.ID, "function", f.Name)
 			return
 		}
 
@@ -212,7 +212,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 	cont, err := container.CreateContainer(fun, forceImagePull)
 
 	if err != nil {
-		log.Printf("Failed container creation: %v\n", err)
+		logging.L().Error("failed container creation", "function", fun.Name, "err", err)
 	}
 
 	LocalResources.Lock()
@@ -246,7 +246,7 @@ func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback f
 	go func() {
 		cont, err := container.CreateContainer(fun, false)
 		if err != nil {
-			log.Printf("Failed container creation: %v\n", err)
+			logging.L().Error("failed container creation", "function", fun.Name, "err", err)
 			LocalResources.Lock()
 			LocalResources.busyPoolUsedMem -= fun.MemoryMB
 			LocalResources.usedCPUs -= fun.CPUDemand
@@ -294,7 +294,7 @@ func (fp *ContainerPool) removeContainerFromIdle(target *container.Container) bo
 // It works in 2 phases: research (collect candidates) and cleanup (destroy them).
 // Containers are actually cleaned only if they free enough memory for the new function/container
 func dismissContainer(requiredMemoryMB int64) (bool, error) {
-	log.Printf("Trying to dismiss containers to free up at least %d MB", requiredMemoryMB)
+	logging.L().Debug("trying to evict idle containers", "required_mb", requiredMemoryMB)
 	var cleanedMB int64 = 0
 	var containerToDismiss []itemToDismiss
 
@@ -306,7 +306,7 @@ func dismissContainer(requiredMemoryMB int64) (bool, error) {
 			for _, cont := range funPool.idle {
 				memory, err := container.GetMemoryMB(cont.ID)
 				if err != nil || memory <= 0 {
-					log.Printf("Cannot read memory for idle container %s: %v", cont.ID, err)
+					logging.L().Warn("cannot read memory for idle container", "container_id", cont.ID, "err", err)
 					continue
 				}
 
@@ -333,7 +333,7 @@ cleanup: // Phase 2: Cleanup
 			LocalResources.warmPoolUsedMem -= item.memory
 		}
 	} else {
-		log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
+		logging.L().Debug("not enough idle containers to free required memory", "required_mb", requiredMemoryMB, "available_mb", cleanedMB)
 		return false, errors.New("not enough containers to free up memory")
 
 	}
@@ -368,7 +368,7 @@ func DeleteExpiredContainer() {
 						continue
 					}
 				}
-				log.Printf("Keeping expired container %s after cleanup failure (memory=%d): %v", warm.ID, memory, err)
+				logging.L().Warn("keeping expired container after cleanup failure", "container_id", warm.ID, "memory_mb", memory, "err", err)
 			}
 
 			// Failed cleanup retains both the container and its RAM reservation.
@@ -389,7 +389,7 @@ func DeleteExpiredContainer() {
 // ShutdownWarmContainersFor destroys warm containers of a given function
 // Actual termination happens asynchronously.
 func ShutdownWarmContainersFor(f *function.Function) {
-	log.Printf("Shutting down warm containers for %s", f.Name)
+	logging.L().Info("shutting down warm containers for function", "function", f.Name)
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
@@ -402,7 +402,7 @@ func ShutdownWarmContainersFor(f *function.Function) {
 
 	// Iterate over the idle slice directly
 	for i, warmed := range fp.idle {
-		log.Printf("Removing container with ID %s\n", warmed.ID)
+		logging.L().Debug("removing warm container", "container_id", warmed.ID, "function", f.Name)
 
 		memory, _ := container.GetMemoryMB(warmed.ID)
 		LocalResources.warmPoolUsedMem -= memory
@@ -417,9 +417,9 @@ func ShutdownWarmContainersFor(f *function.Function) {
 		for _, contID := range contIDs {
 			// No need to update available resources here
 			if err := destroyContainerWithLifecycle(contID, f.Name, "function_shutdown"); err != nil {
-				log.Printf("An error occurred while deleting %s: %v\n", contID, err)
+				logging.L().Warn("error deleting container", "container_id", contID, "err", err)
 			} else {
-				log.Printf("Deleted %s\n", contID)
+				logging.L().Debug("deleted container", "container_id", contID)
 			}
 		}
 	}(containersToDelete)
@@ -427,17 +427,17 @@ func ShutdownWarmContainersFor(f *function.Function) {
 
 // ShutdownAllContainers destroys all container (usually on termination)
 func ShutdownAllContainers() {
-	log.Printf("Shutting down ALL containers")
+	logging.L().Info("shutting down all containers")
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
 	for _, pool := range LocalResources.containerPools {
 		for i, warmed := range pool.idle {
-			log.Printf("Removing container with ID %s\n", warmed.ID)
+			logging.L().Debug("removing warm container", "container_id", warmed.ID)
 
 			err := destroyContainerWithLifecycle(warmed.ID, containerPoolFunctionName(pool), "node_shutdown")
 			if err != nil {
-				log.Printf("Error while destroying container %s: %s", warmed.ID, err)
+				logging.L().Warn("error destroying warm container", "container_id", warmed.ID, "err", err)
 			}
 
 			// nil to help garbage collection
@@ -448,11 +448,11 @@ func ShutdownAllContainers() {
 
 		// now we do the same but for busy containers
 		for i, busyCont := range pool.busy {
-			log.Printf("Removing container with ID %s\n", busyCont.ID)
+			logging.L().Debug("removing busy container", "container_id", busyCont.ID)
 
 			err := destroyContainerWithLifecycle(busyCont.ID, containerPoolFunctionName(pool), "node_shutdown")
 			if err != nil {
-				log.Printf("failed to destroy container %s: %v\n", busyCont.ID, err)
+				logging.L().Warn("failed to destroy busy container", "container_id", busyCont.ID, "err", err)
 				continue
 			}
 
@@ -491,7 +491,7 @@ func PrewarmInstances(f *function.Function, count int64, forcePull bool) (int64,
 
 		_, err := NewContainerWithAcquiredResources(f, true, forcePull)
 		if err != nil {
-			log.Printf("Prespawning failed: %v\n", err)
+			logging.L().Warn("prespawning failed", "function", f.Name, "err", err)
 			return spawned, err
 		}
 		spawned += 1

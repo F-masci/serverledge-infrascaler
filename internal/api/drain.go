@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
@@ -62,10 +62,11 @@ func DrainNode(c echo.Context) error {
 	}
 
 	node.StartDrain()
+	logging.L().Info("node entering drain mode", "shutdown", req.Shutdown)
 
 	deregErr := registration.Deregister()
 	if deregErr != nil {
-		log.Printf("[Drain] Failed to deregister node from etcd: %v", deregErr)
+		logging.L().Warn("failed to deregister node from etcd during drain", "err", deregErr)
 	}
 
 	var triggeredShutdown bool
@@ -132,10 +133,11 @@ func ResumeNode(c echo.Context) error {
 
 	if !registration.IsRegistered() {
 		if err := registration.RegisterNode(); err != nil {
-			log.Printf("[Resume] Failed to re-register node in etcd: %v", err)
+			logging.L().Error("failed to re-register node in etcd on resume", "err", err)
 			return c.String(http.StatusInternalServerError, "failed to re-register node in etcd")
 		}
 	}
+	logging.L().Info("node resumed and registered in etcd")
 
 	resp := DrainResponse{
 		Draining:         node.IsDraining(),
@@ -156,7 +158,7 @@ func GracefulShutdown(e *echo.Echo, drainTimeout time.Duration) {
 	node.StartDrain()
 
 	if err := registration.Deregister(); err != nil {
-		log.Printf("[Shutdown] Error deregistering from etcd: %v", err)
+		logging.L().Warn("error deregistering from etcd during shutdown", "err", err)
 	}
 
 	if drainTimeout <= 0 {
@@ -166,9 +168,9 @@ func GracefulShutdown(e *echo.Echo, drainTimeout time.Duration) {
 	defer drainCancel()
 
 	if err := node.WaitForDrain(drainCtx); err != nil {
-		log.Printf("[Shutdown] Drain timed out after %v with %d in-flight requests remaining", drainTimeout, node.InFlightRequests())
+		logging.L().Warn("drain timed out during shutdown", "timeout", drainTimeout, "in_flight", node.InFlightRequests())
 	} else {
-		log.Printf("[Shutdown] Drain completed with 0 in-flight requests")
+		logging.L().Info("drain completed with 0 in-flight requests")
 	}
 
 	node.ShutdownAllContainers()
@@ -178,7 +180,7 @@ func GracefulShutdown(e *echo.Echo, drainTimeout time.Duration) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := e.Shutdown(ctx); err != nil {
-			log.Printf("[Shutdown] Error shutting down HTTP server: %v", err)
+			logging.L().Warn("error shutting down HTTP server", "err", err)
 		}
 	}
 }

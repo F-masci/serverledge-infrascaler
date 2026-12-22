@@ -2,16 +2,15 @@ package scheduling
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"time"
 
-	"github.com/serverledge-faas/serverledge/internal/registration"
-
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 
 	"go.opentelemetry.io/otel/trace"
@@ -27,7 +26,7 @@ func Run(p Policy) {
 	completions = make(chan *completionNotification, 500)
 
 	node.LocalResources.Init()
-	log.Printf("Current resources: %v\n", &node.LocalResources)
+	logging.L().Info("initialized local resources", "resources", node.LocalResources.String())
 
 	container.InitDockerContainerFactory()
 
@@ -45,7 +44,7 @@ func Run(p Policy) {
 	// initialize scheduling policy
 	p.Init()
 
-	log.Println("Scheduler started.")
+	logging.L().Info("scheduler started")
 
 	var r *scheduledRequest
 	var c *completionNotification
@@ -56,7 +55,7 @@ func Run(p Policy) {
 		case c = <-completions:
 			f, found := function.GetFunction(c.funcName)
 			if !found {
-				log.Printf("Function %s not found", c.funcName)
+				logging.L().Warn("completion received for unknown function", "function", c.funcName)
 				continue
 			}
 			// Resource release (node.HandleCompletion) already ran synchronously in Execute
@@ -104,13 +103,16 @@ func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
 
 	if schedDecision.action == DROP {
 		//log.Printf("[%s] Dropping request", r)
+		node.RecordDrop()
 		return nil, node.OutOfResourcesErr
 	} else if schedDecision.action == EXEC_REMOTE {
 		//log.Printf("Offloading request")
+		node.RecordOffload()
 		err := Offload(&schedRequest, schedDecision.remoteHost)
 		return schedRequest.ExecutionReport, err
 	} else {
 		err := Execute(schedDecision.cont, &schedRequest, schedDecision.useWarm)
+		node.RecordInvocation(schedDecision.useWarm, err == nil)
 		return schedRequest.ExecutionReport, err
 	}
 }
@@ -170,7 +172,7 @@ func handleOffload(r *scheduledRequest, serverHost string) {
 func handleCloudOffload(r *scheduledRequest) {
 	offloadingTarget := registration.GetRemoteOffloadingTarget()
 	if offloadingTarget == nil {
-		log.Printf("No remote offloading target available; dropping request")
+		logging.L().Warn("no remote offloading target available; dropping request", "function", r.Fun.Name)
 		r.decisionChannel <- schedDecision{action: DROP}
 		// TODO check if this is a correct assumption to make
 	} else if offloadingTarget.IsLoadBalancer || r.Fun.SupportsArch(offloadingTarget.Arch) {

@@ -3,19 +3,18 @@ package api
 import (
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/serverledge-faas/serverledge/internal/metrics"
-
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/cache"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
+	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 )
 
@@ -52,10 +51,14 @@ func StartAPIServer(e *echo.Echo) {
 
 	// Start server
 	portNumber := config.GetInt(config.API_PORT, 1323)
+	addr := fmt.Sprintf(":%d", portNumber)
 	e.HideBanner = true
+	e.HidePort = true
 
-	if err := e.Start(fmt.Sprintf(":%d", portNumber)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		e.Logger.Fatal("shutting down the server")
+	logging.L().Info("serving HTTP API", "addr", addr)
+	if err := e.Start(addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logging.L().Error("HTTP API server error", "addr", addr, "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -79,21 +82,27 @@ func CacheSetup() {
 	cache.GetCacheInstance()
 }
 
-func RegisterTerminationHandler(e *echo.Echo) {
+func RegisterTerminationHandler(e *echo.Echo, onShutdown ...func()) {
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
 		sig := <-c
-		fmt.Printf("Got %s signal. Draining and terminating...\n", sig)
+		logging.L().Info("received signal; draining and terminating", "signal", sig.String())
 		GracefulShutdown(e, defaultDrainTimeout())
+		logging.L().Info("shutdown complete")
+		for _, fn := range onShutdown {
+			if fn != nil {
+				fn()
+			}
+		}
 		os.Exit(0)
 	}()
 }
 
 func CreateSchedulingPolicy() scheduling.Policy {
 	policyConf := config.GetString(config.SCHEDULING_POLICY, "default")
-	log.Printf("Configured scheduling policy: %s\n", policyConf)
+	logging.L().Info("configured scheduling policy", "policy", policyConf)
 	if policyConf == "cloudonly" {
 		return &scheduling.CloudOnlyPolicy{}
 	} else if policyConf == "edgecloud" {

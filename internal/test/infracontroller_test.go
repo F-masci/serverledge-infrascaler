@@ -166,8 +166,8 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	}
 	t.Cleanup(ctrl.Close)
 
-	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrl.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 
 	client := startTestInfraGRPCServer(t, ctrl)
@@ -356,8 +356,8 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 	}
 	t.Cleanup(ctrl.Close)
 
-	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrl.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 
 	client := startTestInfraGRPCServer(t, ctrl)
@@ -596,8 +596,8 @@ func TestPowerMeterLinearAndCustom(t *testing.T) {
 	}
 	defer ctrl.Close()
 
-	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrl.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 	obs, err := ctrl.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: true})
 	if err != nil {
@@ -897,8 +897,8 @@ func TestInfraControllerStandbySuspendResumeAndUnsupportedProvider(t *testing.T)
 		t.Fatalf("NewController(noStandby) failed: %v", err)
 	}
 	t.Cleanup(ctrlPlain.Close)
-	if err := ctrlPlain.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrlPlain.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 	clientPlain := startTestInfraGRPCServer(t, ctrlPlain)
 	if _, err := clientPlain.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
@@ -955,8 +955,8 @@ func TestInfraControllerStandbySuspendResumeAndUnsupportedProvider(t *testing.T)
 		t.Fatalf("NewController(standby) failed: %v", err)
 	}
 	t.Cleanup(ctrl.Close)
-	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrl.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 	client := startTestInfraGRPCServer(t, ctrl)
 
@@ -1044,8 +1044,8 @@ func TestInfraControllerStandbySuspendResumeAndUnsupportedProvider(t *testing.T)
 		t.Fatalf("NewController(standby TTL) failed: %v", err)
 	}
 	t.Cleanup(ctrlTTL.Close)
-	if err := ctrlTTL.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrlTTL.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 	clientTTL := startTestInfraGRPCServer(t, ctrlTTL)
 	if _, err := clientTTL.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
@@ -1183,8 +1183,8 @@ func TestInfraControllerMultiNodeCountWithCooldownAndStandby(t *testing.T) {
 		t.Fatalf("NewController failed: %v", err)
 	}
 	t.Cleanup(ctrl.Close)
-	if err := ctrl.SyncInitialNodes(context.Background()); err != nil {
-		t.Fatalf("SyncInitialNodes failed: %v", err)
+	if err := ctrl.SyncNodes(context.Background()); err != nil {
+		t.Fatalf("SyncNodes failed: %v", err)
 	}
 	client := startTestInfraGRPCServer(t, ctrl)
 

@@ -30,7 +30,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	// Refresh known node endpoints from discovery without holding the controller mutex during I/O.
-	if err := c.SyncInitialNodes(ctx); err != nil {
+	if err := c.SyncNodes(ctx); err != nil {
 		c.logger.Warn("discovery sync failed during observe", "err", err)
 	}
 

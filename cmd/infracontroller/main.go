@@ -337,10 +337,11 @@ func main() {
 
 	// Import any worker nodes already registered in etcd for this ring before serving RPCs.
 	syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := controller.SyncInitialNodes(syncCtx); err != nil {
+	if err := controller.SyncNodes(syncCtx); err != nil {
 		logger.Warn("initial etcd sync failed", "err", err)
 	}
 	syncCancel()
+	controller.StartEtcdWatch()
 
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
