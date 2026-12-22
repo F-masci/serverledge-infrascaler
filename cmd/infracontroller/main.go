@@ -61,27 +61,9 @@ func main() {
 		powerPromQuery    string
 		allocCostHr       float64
 		standbyAllocCost  float64
-		standbyEnabled    bool
-		maxStandbyNodes   int
-		standbyTimeout    time.Duration
-		providerKind      string
-		dockerImage       string
-		dockerNetwork     string
-		dockerNetworkMode string
-		dockerSocket      string
-		dockerGID         string
-		dockerSecurityOpt string
-		baseAPIPort       int
-		baseUDPPort       int
-		fcBin             string
-		fcKernel          string
-		fcRootfs          string
-		fcWorkDir         string
-		fcSubnet          string
-		fcGateway         string
-		fcFirstOctet      int
-		fcTapPrefix       string
-		fcMemOverheadMB   int64
+		standbyEnabled   bool
+		maxStandbyNodes  int
+		standbyTimeout   time.Duration
 	)
 
 	flag.StringVar(&configFile, "config", "", "optional Serverledge YAML config file")
@@ -119,24 +101,9 @@ func main() {
 	flag.BoolVar(&standbyEnabled, "standby-enabled", false, "enable suspending drained nodes in STANDBY (requires StandbyNodeProvider support)")
 	flag.IntVar(&maxStandbyNodes, "max-standby-nodes", 1, "maximum number of nodes kept in STANDBY by the scale-in heuristic")
 	flag.DurationVar(&standbyTimeout, "standby-timeout", 30*time.Minute, "maximum time a node can remain in STANDBY before being terminated")
-	flag.StringVar(&providerKind, "provider", "docker", "node provider backend: docker | firecracker")
-	flag.StringVar(&dockerImage, "docker-image", "serverledge:latest", "Docker image used by DockerNodeProvider")
-	flag.StringVar(&dockerNetwork, "docker-network", "", "optional Docker bridge network for provisioned worker containers")
-	flag.StringVar(&dockerNetworkMode, "docker-network-mode", "", "optional Docker network mode (e.g. host)")
-	flag.StringVar(&dockerSocket, "docker-socket", "/var/run/docker.sock", "host Docker socket mounted into worker containers")
-	flag.StringVar(&dockerGID, "docker-gid", "", "optional numeric GID added via group_add for Docker socket access")
-	flag.StringVar(&dockerSecurityOpt, "docker-security-opt", "", "optional container security_opt (e.g. label=disable)")
-	flag.IntVar(&baseAPIPort, "base-api-port", 13320, "starting HTTP API port for provisioned worker containers")
-	flag.IntVar(&baseUDPPort, "base-udp-port", 19890, "starting UDP status port for provisioned worker containers")
-	flag.StringVar(&fcBin, "fc-bin", "firecracker", "path to the firecracker binary (used when -provider=firecracker)")
-	flag.StringVar(&fcKernel, "fc-kernel", "", "path to uncompressed Linux vmlinux kernel image (used when -provider=firecracker)")
-	flag.StringVar(&fcRootfs, "fc-rootfs", "", "path to base ext4 rootfs image (used when -provider=firecracker)")
-	flag.StringVar(&fcWorkDir, "fc-workdir", "/tmp/serverledge-firecracker", "working directory for microVM sockets, logs, and CoW rootfs clones")
-	flag.StringVar(&fcSubnet, "fc-subnet", "172.20.0", "IPv4 /24 subnet prefix for microVM guests")
-	flag.StringVar(&fcGateway, "fc-gateway", "172.20.0.1", "host bridge IPv4 gateway reachable from microVMs")
-	flag.IntVar(&fcFirstOctet, "fc-first-octet", 10, "starting last IPv4 octet allocated to microVMs")
-	flag.StringVar(&fcTapPrefix, "fc-tap-prefix", "tap-sl", "prefix of pre-created host TAP interfaces (e.g. tap-sl0, tap-sl1...)")
-	flag.Int64Var(&fcMemOverheadMB, "fc-mem-overhead-mb", 256, "extra guest RAM (MB) reserved for Linux + dockerd inside each microVM")
+
+	providerCfg := provider.DefaultConfig()
+	provider.RegisterFlags(flag.CommandLine, &providerCfg)
 
 	logCfg := logging.DefaultConfig("ic")
 	logging.RegisterFlags(flag.CommandLine, &logCfg)
@@ -185,7 +152,7 @@ func main() {
 
 	logger.Debug("starting infracontroller",
 		"area", area,
-		"provider", providerKind,
+		"provider", providerCfg.Kind,
 		"listen", listenAddr,
 		"etcd", etcdAddr,
 		"lb_url", lbURL,
@@ -216,45 +183,9 @@ func main() {
 	defer func() { _ = registration.Deregister() }()
 	logger.Info("registered in etcd", "etcd", etcdAddr, "key", node.LocalNode.Key)
 
-	var (
-		nodeProvider  provider.NodeProvider
-		closeProvider func() error
-	)
-	switch providerKind {
-	case "docker":
-		var securityOpts []string
-		if dockerSecurityOpt != "" {
-			securityOpts = append(securityOpts, dockerSecurityOpt)
-		}
-		dp, dpErr := provider.NewDockerNodeProvider(provider.DockerProviderConfig{
-			Image:            dockerImage,
-			Network:          dockerNetwork,
-			NetworkMode:      dockerNetworkMode,
-			DockerSocketPath: dockerSocket,
-			DockerGID:        dockerGID,
-			SecurityOpt:      securityOpts,
-			BaseAPIPort:      baseAPIPort,
-			BaseUDPPort:      baseUDPPort,
-		})
-		nodeProvider, closeProvider, err = dp, func() error { return dp.Close() }, dpErr
-	case "firecracker":
-		fp, fpErr := provider.NewFirecrackerNodeProvider(provider.FirecrackerProviderConfig{
-			FirecrackerBin:   fcBin,
-			KernelImagePath:  fcKernel,
-			BaseRootfsPath:   fcRootfs,
-			WorkDir:          fcWorkDir,
-			SubnetPrefix:     fcSubnet,
-			GatewayIP:        fcGateway,
-			FirstHostOctet:   fcFirstOctet,
-			TapPrefix:        fcTapPrefix,
-			MemoryOverheadMB: fcMemOverheadMB,
-		})
-		nodeProvider, closeProvider, err = fp, func() error { return fp.Close() }, fpErr
-	default:
-		fatal("unsupported provider", "provider", providerKind, "supported", "docker,firecracker")
-	}
+	nodeProvider, closeProvider, err := provider.New(providerCfg)
 	if err != nil {
-		fatal("failed to create node provider", "provider", providerKind, "err", err)
+		fatal("failed to create node provider", "provider", providerCfg.Kind, "err", err)
 	}
 	defer func() { _ = closeProvider() }()
 
@@ -356,7 +287,7 @@ func main() {
 	if tuiActive {
 		dashboard = controller.NewDashboard(infracontroller.DashboardMeta{
 			ListenAddr:     listenAddr,
-			ProviderKind:   providerKind,
+			ProviderKind:   providerCfg.Kind,
 			PowerMeterKind: powerMeterKind,
 		}, uiCfg, logBuf, tuiColor)
 		dashboard.Start(context.Background())
@@ -378,7 +309,7 @@ func main() {
 	logger.Info("serving gRPC",
 		slog.String("addr", listenAddr),
 		slog.String("area", area),
-		slog.String("provider", providerKind),
+		slog.String("provider", providerCfg.Kind),
 		slog.Int("min_nodes", minNodes),
 		slog.Int("max_nodes", maxNodes),
 		slog.Bool("standby", standbyEnabled),

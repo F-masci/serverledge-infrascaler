@@ -10,6 +10,7 @@ import (
 )
 
 func Tar(src string, of *os.File) error {
+	src = filepath.Clean(src)
 
 	if _, err := os.Stat(src); err != nil {
 		return fmt.Errorf("Unable to tar files - %v", err.Error())

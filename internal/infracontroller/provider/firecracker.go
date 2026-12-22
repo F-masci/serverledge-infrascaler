@@ -89,53 +89,9 @@ type FirecrackerNodeProvider struct {
 
 // NewFirecrackerNodeProvider validates configuration and prepares the working directory.
 func NewFirecrackerNodeProvider(cfg FirecrackerProviderConfig) (*FirecrackerNodeProvider, error) {
-	if cfg.KernelImagePath == "" {
-		return nil, fmt.Errorf("firecracker kernel image path is required")
-	}
-	if cfg.BaseRootfsPath == "" {
-		return nil, fmt.Errorf("firecracker base rootfs path is required")
-	}
-	if _, err := os.Stat(cfg.KernelImagePath); err != nil {
-		return nil, fmt.Errorf("firecracker kernel not accessible at %q: %w", cfg.KernelImagePath, err)
-	}
-	if _, err := os.Stat(cfg.BaseRootfsPath); err != nil {
-		return nil, fmt.Errorf("firecracker base rootfs not accessible at %q: %w", cfg.BaseRootfsPath, err)
-	}
-	if cfg.FirecrackerBin == "" {
-		cfg.FirecrackerBin = defaultFCBin
-	}
-	if cfg.WorkDir == "" {
-		cfg.WorkDir = defaultFCWorkDir
-	}
-	if cfg.SubnetPrefix == "" {
-		cfg.SubnetPrefix = defaultFCSubnetPrefix
-	}
-	if cfg.GatewayIP == "" {
-		cfg.GatewayIP = defaultFCGatewayIP
-	}
-	if cfg.FirstHostOctet <= 0 {
-		cfg.FirstHostOctet = defaultFCFirstHostOctet
-	}
-	if cfg.NetmaskBits <= 0 {
-		cfg.NetmaskBits = defaultFCNetmaskBits
-	}
-	if cfg.TapPrefix == "" {
-		cfg.TapPrefix = defaultFCTapPrefix
-	}
-	if cfg.APIPort <= 0 {
-		cfg.APIPort = defaultFCAPIPort
-	}
-	if cfg.UDPPort <= 0 {
-		cfg.UDPPort = defaultFCUDPPort
-	}
-	if cfg.MemoryOverheadMB <= 0 {
-		cfg.MemoryOverheadMB = defaultFCMemoryOverheadMB
-	}
-	if cfg.BootArgsExtra == "" {
-		cfg.BootArgsExtra = "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/init-serverledge"
-	}
-	if cfg.MaxSlots <= 0 {
-		cfg.MaxSlots = 64
+	cfg = cfg.withDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create firecracker workdir %q: %w", cfg.WorkDir, err)
@@ -514,14 +470,18 @@ func fcAPIRequest(ctx context.Context, sockPath, method, path string, payload an
 	if err != nil {
 		return err
 	}
-	client := &http.Client{
-		Timeout: defaultFCAPITimeout,
-		Transport: &http.Transport{
-			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(dialCtx, "unix", sockPath)
-			},
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(dialCtx, "unix", sockPath)
 		},
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Timeout:   defaultFCAPITimeout,
+		Transport: transport,
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -540,5 +500,6 @@ func fcAPIRequest(ctx context.Context, sockPath, method, path string, payload an
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("firecracker API %s %s returned HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }

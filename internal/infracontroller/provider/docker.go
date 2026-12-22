@@ -54,17 +54,9 @@ type DockerNodeProvider struct {
 // NewDockerNodeProvider initializes a Docker client from the environment and
 // returns a ready-to-use DockerNodeProvider.
 func NewDockerNodeProvider(cfg DockerProviderConfig) (*DockerNodeProvider, error) {
-	if cfg.Image == "" {
-		return nil, fmt.Errorf("docker image is required")
-	}
-	if cfg.BaseAPIPort <= 0 {
-		cfg.BaseAPIPort = defaultDockerBaseAPIPort
-	}
-	if cfg.BaseUDPPort <= 0 {
-		cfg.BaseUDPPort = defaultDockerBaseUDPPort
-	}
-	if cfg.StopTimeout <= 0 {
-		cfg.StopTimeout = defaultDockerStopTimeout
+	cfg = cfg.withDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
