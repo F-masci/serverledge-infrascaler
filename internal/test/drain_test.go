@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/utils"
 )
@@ -143,7 +144,7 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from GET /status, got %d", statusRec.Code)
 	}
-	var statusInfo registration.StatusInformation
+	var statusInfo peer.WorkerStatus
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusInfo); err != nil {
 		t.Fatalf("failed to decode StatusInformation: %v", err)
 	}

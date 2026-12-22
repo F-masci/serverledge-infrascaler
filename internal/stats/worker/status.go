@@ -14,7 +14,7 @@ type Offloading struct {
 
 func OffloadingState(coordinates *vivaldi.Client) Offloading {
 	status := Offloading{AcceptsOffload: config.CanAcceptOffload()}
-	// VivaldiClient is only initialized by registration.StartMonitoring().
+	// VivaldiClient is only initialized by peer.StartMonitoring().
 	// Guard against nil to avoid a nil-pointer panic if /status is queried
 	// before monitoring starts or in isolated unit tests (falling back to
 	// the zero-value coordinate).

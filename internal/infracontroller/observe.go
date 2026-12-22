@@ -11,8 +11,8 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
-	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
 // ObserveRing collects a complete RingObservation for this controller's pool by combining:
@@ -54,7 +54,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		if ref.APIURL == "" {
 			continue
 		}
-		info, err := registration.FetchNodeStatus(ctx, c.httpClient, ref.APIURL)
+		info, err := peer.FetchWorkerStatus(ctx, c.httpClient, ref.APIURL)
 		if err != nil {
 			c.logger.Warn("failed to poll node /status", "node", ref.NodeName, "api_url", ref.APIURL, "err", err)
 			continue

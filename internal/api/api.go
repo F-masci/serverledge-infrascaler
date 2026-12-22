@@ -19,7 +19,8 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
-	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/peer"
+
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
@@ -339,7 +340,7 @@ func DeleteFunction(c echo.Context) error {
 
 // GetServerStatus simple api to check the current server status
 func GetServerStatus(c echo.Context) error {
-	response := registration.PeerStatus()
+	response := peer.LocalWorkerStatus()
 	avg, err := worker.LoadAverage()
 	if err != nil {
 		avg = []float64{-1, -1, -1}

@@ -4,6 +4,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"log"
 )
@@ -93,7 +94,7 @@ func (policy *ThresholdBasedPolicy) Evaluate(r *Request, p *Progress) (Offloadin
 	}
 
 	// Search for a node that can accept offloading
-	nearbyServers := registration.GetFullNeighborInfo()
+	nearbyServers := peer.NeighborStatuses()
 	offloadingTarget := ""
 	offloadingTargetMem := int64(0)
 
@@ -117,9 +118,9 @@ func (policy *ThresholdBasedPolicy) Evaluate(r *Request, p *Progress) (Offloadin
 
 	if offloadingTarget == "" {
 		// Cloud
-		targetNode = registration.GetRemoteOffloadingTarget()
+		targetNode, _ = peer.RemoteTarget()
 	} else {
-		targetNode = registration.GetPeerFromKey(offloadingTarget)
+		targetNode = peer.Lookup(offloadingTarget)
 	}
 
 	if targetNode == nil {

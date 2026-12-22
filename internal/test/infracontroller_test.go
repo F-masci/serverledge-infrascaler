@@ -22,8 +22,9 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
-	"github.com/serverledge-faas/serverledge/internal/registration"
+
 	"github.com/serverledge-faas/serverledge/utils"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -249,7 +250,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 	// Fake node A: heavily loaded (2 in-flight, 80% CPU).
 	nodeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
-			_ = json.NewEncoder(w).Encode(registration.StatusInformation{
+			_ = json.NewEncoder(w).Encode(peer.WorkerStatus{
 				TotalCPU:         4.0,
 				UsedCPU:          3.2,
 				TotalMemory:      1024,
@@ -268,7 +269,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
-			_ = json.NewEncoder(w).Encode(registration.StatusInformation{
+			_ = json.NewEncoder(w).Encode(peer.WorkerStatus{
 				TotalCPU:         4.0,
 				UsedCPU:          0.4,
 				TotalMemory:      1024,

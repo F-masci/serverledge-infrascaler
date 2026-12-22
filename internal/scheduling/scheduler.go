@@ -9,7 +9,8 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
-	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/peer"
+
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 
@@ -147,7 +148,7 @@ func handleOffload(r *scheduledRequest, serverHost string) {
 }
 
 func handleCloudOffload(r *scheduledRequest) {
-	offloadingTarget := registration.GetRemoteOffloadingTarget()
+	offloadingTarget, _ := peer.RemoteTarget()
 	if offloadingTarget == nil {
 		logging.L().Warn("no remote offloading target available; dropping request", "function", r.Fun.Name)
 		r.decisionChannel <- schedDecision{action: DROP}

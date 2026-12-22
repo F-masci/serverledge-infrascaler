@@ -17,6 +17,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/mab"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
@@ -377,16 +378,16 @@ func reconcileTargets(balancer middleware.ProxyBalancer, targets []*middleware.P
 	currentTargets = targets
 }
 
-// GetSingleTargetInfo queries GET /status on target via the shared registration.FetchNodeStatus helper.
+// GetSingleTargetInfo queries GET /status on target via the shared peer.FetchWorkerStatus helper.
 // FIXME: This is a temporary workaround. The retry logic should be moved into FetchNodeStatus itself,
 // and the LB should not need to know about it. In addition, the retry logic should be configurable via
 // a timeout or max attempts, rather than hard-coded.
-func GetSingleTargetInfo(target *middleware.ProxyTarget) *registration.StatusInformation {
+func GetSingleTargetInfo(target *middleware.ProxyTarget) *peer.WorkerStatus {
 	// Retry briefly so a freshly registered worker has time to finish binding its HTTP server
 	// before being exposed in the hash ring and waking held scale-to-zero requests.
 	for attempt := 0; attempt < 15; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		statusInfo, err := registration.FetchNodeStatus(ctx, nil, target.URL.String())
+		statusInfo, err := peer.FetchWorkerStatus(ctx, nil, target.URL.String())
 		cancel()
 		if err == nil {
 			return statusInfo

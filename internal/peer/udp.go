@@ -1,4 +1,4 @@
-package registration
+package peer
 
 import (
 	"bytes"
@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
-// UDPStatusServer listen for incoming request from other edge-nodes which want to retrieve the status of this server
+// serveUDP listen for incoming request from other edge-nodes which want to retrieve the status of this server
 // this listener should be called asynchronously in the main function
-func UDPStatusServer() {
+func serveUDP() {
 	port := config.GetInt(config.LISTEN_UDP_PORT, 9876)
 	address := fmt.Sprintf("%s:%d", "0.0.0.0", port)
 	udpAddr, err := net.ResolveUDPAddr("udp", address)
@@ -51,7 +52,7 @@ func handleUDPConnection(conn *net.UDPConn) {
 		return
 	}
 	//retrieve the current status
-	msgStatus, err := json.Marshal(PeerStatus())
+	msgStatus, err := json.Marshal(LocalWorkerStatus())
 	if err != nil {
 		log.Println(err)
 		msgStatus = []byte("")
@@ -63,7 +64,7 @@ func handleUDPConnection(conn *net.UDPConn) {
 	}
 }
 
-func statusInfoRequest(peer *NodeRegistration) (info *StatusInformation, duration time.Duration) {
+func probeWorkerUDP(peer *registration.NodeRegistration) (info *WorkerStatus, duration time.Duration) {
 
 	hostname := peer.IPAddress
 	port := peer.UDPPort
@@ -108,7 +109,7 @@ func statusInfoRequest(peer *NodeRegistration) (info *StatusInformation, duratio
 	rtt := time.Now().Sub(sendingTime)
 	buffer = bytes.Trim(buffer, "\x00")
 	//unmarshal result
-	var result StatusInformation
+	var result WorkerStatus
 	err = json.Unmarshal(buffer, &result)
 	if err != nil {
 		fmt.Println("Can not unmarshal JSON")

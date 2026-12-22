@@ -19,7 +19,8 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/lb"
 	"github.com/serverledge-faas/serverledge/internal/mab"
-	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/peer"
+
 	"github.com/serverledge-faas/serverledge/utils"
 )
 
@@ -128,7 +129,7 @@ func newGeneralLBFixture(t *testing.T, specs ...lbTargetSpec) *generalLBFixture 
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(registration.StatusInformation{TotalMemory: 1000000, AvailableMemory: 1000000, TotalCPU: 1000, LastUpdateTime: time.Now().Unix()})
+		json.NewEncoder(w).Encode(peer.WorkerStatus{TotalMemory: 1000000, AvailableMemory: 1000000, TotalCPU: 1000, LastUpdateTime: time.Now().Unix()})
 	}))
 	t.Cleanup(server.Close)
 	endpoint, err := url.Parse(server.URL)

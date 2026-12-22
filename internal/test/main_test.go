@@ -18,6 +18,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/mab"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
@@ -191,7 +192,7 @@ func runPlatformTests(m *testing.M) int {
 			mab.InitBanditManager()
 		}
 		if *platformProfile == "discovery" {
-			if err := registration.StartMonitoring(); err != nil {
+			if err := peer.StartMonitoring(); err != nil {
 				log.Printf("Cannot start discovery: %v", err)
 				return 1
 			}
@@ -247,7 +248,7 @@ func testStartServerledge(isInCloud bool, outboundIP string) (*echo.Echo, error)
 		return nil, fmt.Errorf("scheduler did not initialize")
 	}
 	if !isInCloud {
-		if err := registration.StartMonitoring(); err != nil {
+		if err := peer.StartMonitoring(); err != nil {
 			return nil, err
 		}
 	}

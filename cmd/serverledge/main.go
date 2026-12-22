@@ -16,6 +16,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
@@ -163,7 +164,7 @@ func main() {
 	// Workflow offloading policy
 	workflow.CreateOffloadingPolicy()
 
-	err = registration.StartMonitoring()
+	err = peer.StartMonitoring()
 	if err != nil {
 		fatal("failed to start registration monitoring", "err", err)
 	}

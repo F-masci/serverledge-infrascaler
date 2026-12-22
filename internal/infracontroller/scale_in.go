@@ -11,8 +11,8 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
-	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
 // canScaleInLocked reports whether at least one READY node can be removed without dropping below MinNodes.
@@ -318,7 +318,7 @@ func (c *Controller) checkNodeDrained(ctx context.Context, apiURL string) (bool,
 		}
 	}
 
-	status, err := registration.FetchNodeStatus(ctx, c.httpClient, apiURL)
+	status, err := peer.FetchWorkerStatus(ctx, c.httpClient, apiURL)
 	if err != nil {
 		return false, err
 	}

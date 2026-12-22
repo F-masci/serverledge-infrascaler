@@ -3,7 +3,6 @@ package registration
 import (
 	"errors"
 
-	"github.com/hexablock/vivaldi"
 	"github.com/serverledge-faas/serverledge/internal/node"
 )
 
@@ -20,19 +19,4 @@ type NodeRegistration struct {
 	IsLoadBalancer    bool
 	IsInfraController bool
 	HoldTimeoutS      float64
-}
-
-type StatusInformation struct {
-	AvailableWarmContainers map[string]int
-	TotalMemory             int64
-	AvailableMemory         int64
-	FreeMemory              int64
-	TotalCPU                float64
-	UsedCPU                 float64
-	Coordinates             vivaldi.Coordinate
-	LoadAvg                 []float64
-	LastUpdateTime          int64
-	AcceptsOffload          bool
-	Draining                bool
-	InFlightRequests        int64
 }

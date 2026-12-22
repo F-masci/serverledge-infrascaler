@@ -14,6 +14,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"golang.org/x/exp/slices"
 )
@@ -184,7 +185,8 @@ func prepareParameters(r *Request, p *Progress) *remotePolicyParams {
 
 	params := initParams()
 	params.CloudNodes = make([]string, 0)
-	if registration.GetRemoteOffloadingTarget() != nil {
+	cloud, latencyMs := peer.RemoteTarget()
+	if cloud != nil {
 		params.CloudNodes = append(params.CloudNodes, CLOUD)
 	}
 	params.EdgeNodes = []string{LOCAL}
@@ -210,7 +212,7 @@ func prepareParameters(r *Request, p *Progress) *remotePolicyParams {
 	// TODO: introduce task and node labels
 
 	// Add available Edge peers
-	nearbyServers := registration.GetFullNeighborInfo()
+	nearbyServers := peer.NeighborStatuses()
 	if nearbyServers != nil {
 		for k, v := range nearbyServers {
 			if v.AvailableMemory > 0 && (v.TotalCPU-v.UsedCPU) > 0 {
@@ -230,7 +232,7 @@ func prepareParameters(r *Request, p *Progress) *remotePolicyParams {
 		if !slices.Contains(params.EdgeNodes, key1) {
 			continue
 		}
-		distance = registration.VivaldiClient.DistanceTo(&v1.Coordinates).Seconds() / 2
+		distance = peer.VivaldiClient.DistanceTo(&v1.Coordinates).Seconds() / 2
 		params.NodeLatency[tupleKey(LOCAL, key1)] = distance
 		params.NodeLatency[tupleKey(key1, LOCAL)] = distance
 
@@ -251,14 +253,14 @@ func prepareParameters(r *Request, p *Progress) *remotePolicyParams {
 	if len(params.CloudNodes) > 0 {
 		// Cost
 		// TODO: ToLower() is needed because viper (used to parse configuration files) is not case sensitive
-		remoteCost, ok := regionCost[strings.ToLower(registration.GetRemoteOffloadingTarget().Area)]
+		remoteCost, ok := regionCost[strings.ToLower(cloud.Area)]
 		if !ok {
 			remoteCost = 0.0
 		}
 		params.Cost[CLOUD] = remoteCost
 
 		// Distances to Cloud and Data Store
-		distanceToCloud := registration.GetRemoteOffloadingTargetLatencyMs() / 1000.0
+		distanceToCloud := latencyMs / 1000.0
 		for _, n := range params.EdgeNodes {
 			params.NodeLatency[tupleKey(n, CLOUD)] = distanceToCloud
 			params.NodeLatency[tupleKey(CLOUD, n)] = distanceToCloud
@@ -462,9 +464,9 @@ func computeDecisionFromPlacement(placement taskPlacement, p *Progress, r *Reque
 
 	var remoteNodeReg *registration.NodeRegistration
 	if remoteNode == CLOUD {
-		remoteNodeReg = registration.GetRemoteOffloadingTarget()
+		remoteNodeReg, _ = peer.RemoteTarget()
 	} else {
-		remoteNodeReg = registration.GetPeerFromKey(remoteNode)
+		remoteNodeReg = peer.Lookup(remoteNode)
 	}
 
 	decision := OffloadingDecision{true, remoteNodeReg.APIUrl(), plan}

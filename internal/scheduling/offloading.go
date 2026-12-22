@@ -14,6 +14,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
@@ -32,12 +33,12 @@ func pickEdgeNodeForOffloading(r *scheduledRequest) (url string, err error) {
 	}
 
 	// select best node
-	nearestNeighbors := registration.GetNearestNeighbors()
+	nearestNeighbors := peer.NearestNeighbors()
 	if nearestNeighbors == nil {
 		return "", NoNeighbors
 	}
 
-	neighborStatus := registration.GetFullNeighborInfo()
+	neighborStatus := peer.NeighborStatuses()
 
 	var bestNode *registration.NodeRegistration
 	maxMem := int64(0)

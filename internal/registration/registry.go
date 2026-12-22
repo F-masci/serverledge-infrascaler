@@ -2,36 +2,22 @@ package registration
 
 import (
 	"fmt"
-	"net"
 	"path"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/hexablock/vivaldi"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/utils"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"golang.org/x/exp/maps"
 	"golang.org/x/net/context"
 )
 
 const etcdLeaseTTL = 120
 
-var mutex sync.RWMutex
-
-var nearestNeighbors []NodeRegistration
-var neighborInfo map[string]*StatusInformation
-var neighbors map[string]NodeRegistration
-
-var remoteOffloadingTarget NodeRegistration
-var remoteOffloadingTargetLatencyMs float64
-
-var VivaldiClient *vivaldi.Client
 var SelfRegistration *NodeRegistration
 
 var etcdClient *clientv3.Client = nil
@@ -446,232 +432,4 @@ func watchEtcdPrefix(ctx context.Context, baseDir string, isRelevant func(baseDi
 	}()
 
 	return events, nil
-}
-
-func StartMonitoring() error {
-
-	neighbors = make(map[string]NodeRegistration)
-	neighborInfo = make(map[string]*StatusInformation)
-
-	defaultConfig := vivaldi.DefaultConfig()
-	defaultConfig.Dimensionality = 3
-	var err error
-	VivaldiClient, err = vivaldi.NewClient(defaultConfig)
-	if err != nil {
-		return err
-	}
-
-	//complete globalMonitoring phase at startup
-	globalMonitoring()
-
-	// start listening for incoming udp connections; use case: edge-nodes request for status infos
-	go UDPStatusServer()
-	go runMonitor()
-
-	return nil
-}
-
-func runMonitor() {
-	nearbyTicker := time.NewTicker(time.Duration(config.GetInt(config.REG_NEARBY_INTERVAL, 20)) * time.Second)         //wake-up nearby globalMonitoring
-	monitoringTicker := time.NewTicker(time.Duration(config.GetInt(config.REG_MONITORING_INTERVAL, 30)) * time.Second) // wake-up general-area globalMonitoring
-	for {
-		select {
-		case <-monitoringTicker.C:
-			globalMonitoring()
-		case <-nearbyTicker.C:
-			nearbyMonitoring(VivaldiClient)
-		}
-	}
-}
-
-func globalMonitoring() {
-
-	// gets info from Etcd about other nodes in the area
-	newNeighbors, err := GetNodesInArea(SelfRegistration.Area, false, 0)
-	if err != nil {
-		logging.L().Warn("global monitoring failed to list area nodes", "err", err)
-		return
-	}
-
-	mutex.Lock()
-	defer mutex.Unlock()
-
-	neighbors = newNeighbors
-
-	//deletes information about servers that haven't registered anymore
-	for key := range neighborInfo {
-		_, ok := neighbors[key]
-		if !ok {
-			delete(neighborInfo, key)
-		}
-	}
-
-	updateRemoteOffloadingTarget()
-	updateLatencyToOffloadingTarget()
-}
-
-func updateLatencyToOffloadingTarget() {
-	if remoteOffloadingTarget.Key == "" {
-		remoteOffloadingTargetLatencyMs = 9999.0
-		return
-	}
-
-	hostAndPort := fmt.Sprintf("%s:%d", remoteOffloadingTarget.IPAddress, remoteOffloadingTarget.APIPort)
-	latency, err := tcpLatency(hostAndPort)
-	if err != nil {
-		logging.L().Warn("failed to measure latency to remote offloading target", "target", hostAndPort, "err", err)
-	} else {
-		logging.L().Debug("measured latency to remote offloading target", "target", hostAndPort, "latency_ms", latency)
-		remoteOffloadingTargetLatencyMs = max(0.1, latency)
-	}
-}
-
-func tcpLatency(hostAndPort string) (float64, error) {
-	start := time.Now()
-	conn, err := net.DialTimeout("tcp", hostAndPort, 3*time.Second)
-	if err != nil {
-		return 0, err
-	}
-	_ = conn.Close()
-	return float64(time.Since(start).Milliseconds()), nil
-}
-
-func updateRemoteOffloadingTarget() {
-	// If there is a LB in the remote area, it is used.
-	// Otherwise, a random node in the area is chosen.
-
-	remoteArea := config.GetString(config.REGISTRY_REMOTE_AREA, "")
-	if remoteArea == "" {
-		logging.L().Debug("no remote area configured; vertical offloading disabled")
-		remoteOffloadingTarget = NodeRegistration{}
-		return
-	}
-
-	lbs, err := GetLBInArea(remoteArea)
-	if err != nil {
-		logging.L().Warn("failed to query remote area LBs", "remote_area", remoteArea, "err", err)
-	}
-	if err == nil && len(lbs) > 0 {
-		for _, lb := range lbs {
-			logging.L().Info("using remote LB as offloading target", "target", lb.NodeID.String())
-			remoteOffloadingTarget = lb
-			return
-		}
-	}
-
-	remoteNode, err := GetOneNodeInArea(remoteArea, false)
-	if err == nil {
-		logging.L().Info("using remote node as offloading target", "target", remoteNode.NodeID.String())
-		remoteOffloadingTarget = remoteNode
-	}
-}
-
-// computeNearestNeighbors finds servers nearby to the current one that accept offloaded invocations
-func computeNearestNeighbors(nNeighbors int) {
-	type dist struct {
-		key      string
-		distance time.Duration
-	}
-
-	var distanceBuf = make([]dist, 0, len(neighborInfo)) // distances from current server
-	for key, s := range neighborInfo {
-		if !s.AcceptsOffload {
-			continue
-		}
-		if _, ok := neighbors[key]; !ok {
-			continue
-		}
-		distanceBuf = append(distanceBuf, dist{key, VivaldiClient.DistanceTo(&s.Coordinates)})
-	}
-
-	if len(distanceBuf) == 0 {
-		nearestNeighbors = nil
-		return
-	}
-
-	if nNeighbors >= len(distanceBuf) {
-		nearestNeighbors = make([]NodeRegistration, 0, len(distanceBuf))
-		for _, entry := range distanceBuf {
-			nearestNeighbors = append(nearestNeighbors, neighbors[entry.key])
-		}
-		return
-	}
-
-	sort.Slice(distanceBuf, func(i, j int) bool { return distanceBuf[i].distance < distanceBuf[j].distance })
-
-	nearestNeighbors = make([]NodeRegistration, nNeighbors)
-	for i := 0; i < nNeighbors; i++ {
-		k := distanceBuf[i].key
-		nearestNeighbors[i] = neighbors[k]
-	}
-}
-
-// nearbyMonitoring check nearby server's status
-func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
-	logging.L().Debug("running periodic nearby monitoring")
-
-	mutex.RLock()
-	// TODO: randomly choose a subset of peers for update?
-	peersToUpdate := make([]NodeRegistration, 0)
-	for _, reg := range neighbors {
-		peersToUpdate = append(peersToUpdate, reg)
-	}
-	mutex.RUnlock()
-
-	for _, registeredNode := range peersToUpdate {
-		newInfo, rtt := statusInfoRequest(&registeredNode)
-
-		if newInfo == nil {
-			logging.L().Warn("unreachable neighbor", "node", registeredNode.NodeID.String())
-			continue
-		}
-
-		mutex.Lock()
-		neighborInfo[registeredNode.Key] = newInfo
-		neighborInfo[registeredNode.Key].LastUpdateTime = time.Now().Unix()
-
-		_, err := vivaldiClient.Update("node", &newInfo.Coordinates, rtt)
-		if err != nil {
-			logging.L().Warn("failed to update vivaldi coordinates", "node", registeredNode.NodeID.String(), "err", err)
-		}
-		mutex.Unlock()
-	}
-
-	// Updates neighborInfo with the N closest nodes from serverMap
-	nNeighbors := config.GetInt(config.REG_NEIGHBORS_COUNT, 2)
-	if nNeighbors <= 0 {
-		nNeighbors = 2
-	}
-	computeNearestNeighbors(nNeighbors)
-}
-
-func GetNearestNeighbors() []NodeRegistration {
-	return nearestNeighbors
-}
-
-func GetPeerFromKey(key string) *NodeRegistration {
-	mutex.RLock()
-	defer mutex.RUnlock()
-	reg, ok := neighbors[key]
-	if !ok {
-		return nil
-	}
-	return &reg
-}
-
-func GetRemoteOffloadingTarget() *NodeRegistration {
-	if remoteOffloadingTarget.Key != "" {
-		return &remoteOffloadingTarget
-	}
-	return nil
-}
-
-func GetRemoteOffloadingTargetLatencyMs() float64 {
-	return remoteOffloadingTargetLatencyMs
-}
-
-func GetFullNeighborInfo() map[string]*StatusInformation {
-	mutex.RLock()
-	defer mutex.RUnlock()
-	return maps.Clone(neighborInfo)
 }
