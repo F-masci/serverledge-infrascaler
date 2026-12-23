@@ -2,10 +2,12 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +78,18 @@ func TestLBMonitoring(t *testing.T) {
 		var data struct {
 			Version int `json:"schema_version"`
 			Stats   struct {
+				Rings []struct {
+					ID        string `json:"ring_id"`
+					Forwarded int    `json:"forwarded_total"`
+				} `json:"rings"`
+				Targets []struct {
+					Tag    string `json:"machine_tag"`
+					Errors int    `json:"errors_total"`
+				} `json:"targets"`
+				Functions []struct {
+					Name   string `json:"function"`
+					Recent []struct{ Result string }
+				} `json:"functions"`
 				Timing struct {
 					Sync, Async struct {
 						Response, Routing, Proxy struct {
@@ -98,6 +112,12 @@ func TestLBMonitoring(t *testing.T) {
 		}
 		if data.Version != 1 || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("invalid monitoring contract")
+		}
+		stats := data.Stats
+		if len(stats.Rings) != 1 || stats.Rings[0].ID != "all" || stats.Rings[0].Forwarded != 5 ||
+			len(stats.Targets) != 1 || stats.Targets[0].Tag != "live" || stats.Targets[0].Errors != 2 ||
+			len(stats.Functions) != 1 || stats.Functions[0].Name != fun.Name || len(stats.Functions[0].Recent) != 5 || stats.Functions[0].Recent[0].Result != "error" {
+			t.Fatalf("unexpected live data: %s", rec.Body.String())
 		}
 		sync, async := data.Stats.Timing.Sync, data.Stats.Timing.Async
 		if sync.Response.Count != syncBefore.Response.Count+1 || async.Response.Count != asyncBefore.Response.Count+1 ||
@@ -137,6 +157,16 @@ func TestLBMonitoring(t *testing.T) {
 	lbapi.RegisterRoutes(e, empty, "test", true)
 	proxy.Register(e, empty, true, lbapi.IsLocalRoute)
 	request("POST", path, 429)
+	empty.RegisterWakeRing("sleeping", "arm64", time.Second, nil)
+	var idle struct {
+		Stats struct {
+			Rings []struct{ State string }
+			MAB   map[string]any
+		}
+	}
+	if err := json.Unmarshal(request("GET", "/monitoring", 200).Body.Bytes(), &idle); err != nil || len(idle.Stats.Rings) != 1 || idle.Stats.Rings[0].State != "idle" || (idle.Stats.MAB != nil) != (*lbTestMode == "MAB") {
+		t.Fatalf("unexpected idle topology: %+v (%v)", idle, err)
+	}
 	after := lbstats.Counters.Snapshot()
 	if after.NoCompatibleRing != before.NoCompatibleRing+1 || after.WorkerRejections != before.WorkerRejections+1 || after.Forwarded != before.Forwarded+5 || after.HTTP[4] != before.HTTP[4]+2 || after.HTTP[5] != before.HTTP[5]+2 || after.ConnectionFailures != before.ConnectionFailures+1 {
 		t.Fatalf("unexpected terminal outcomes: %+v", after)
@@ -157,5 +187,64 @@ func TestLBTimingWindow(t *testing.T) {
 	if s.Response.Count != 500 || s.Response.Max != 500*time.Millisecond || s.ResponseQuantiles.P95 != 475*time.Millisecond ||
 		s.WakeWait.Count != 1 || s.WorkerResponse.Count != 0 || s.Proxy.Sum+s.Routing.Sum+s.WakeWait.Sum != s.Response.Sum {
 		t.Fatalf("invalid sliding window: %+v", s)
+	}
+}
+
+// A late response must not be attributed to a replacement with the same name.
+func TestLBLiveGenerations(t *testing.T) {
+	var r lbstats.Registry
+	first := r.Begin("resize")
+	first.Select("arm", 0.01)
+	first.Forward("x86", "worker", time.Now())
+	r.RemoveTarget("worker")
+	for i := range lbstats.MaxFunctions {
+		a := r.Begin(fmt.Sprint(i))
+		a.Finish(lbstats.Timing{}, lbstats.Rejected, 429, time.Now())
+	}
+	current := r.Begin("resize")
+	current.Select("arm", 0.01)
+	current.Forward("x86", "worker", time.Now())
+	first.Finish(lbstats.Timing{Response: time.Millisecond}, lbstats.Warm, 200, time.Now())
+	v := r.Snapshot()
+	if len(v.Functions) != lbstats.MaxFunctions || v.Functions[0].Completed != 0 || v.Targets["worker"].Completed != 0 || v.Targets["worker"].InFlight != 1 {
+		t.Fatal("late completion reached the wrong generation")
+	}
+	current.Finish(lbstats.Timing{Response: 20 * time.Millisecond}, lbstats.Cold, 200, time.Now())
+	v = r.Snapshot()
+	f := v.Functions[0]
+	if f.Pending != 0 || f.InFlight != 0 || f.Fallbacks != 1 || f.SLOViolated != 1 || f.SLOEvaluated != 1 ||
+		v.Rings["arm"].FallbackOut != 2 || v.Rings["x86"].FallbackIn != 2 || v.Rings["x86"].Completed != 2 ||
+		v.Routes[lbstats.Route{Selected: "arm", Forwarded: "x86"}] != 2 {
+		t.Fatalf("incorrect fallback attribution: %+v", f)
+	}
+}
+
+func TestLBLiveConcurrentSnapshots(t *testing.T) {
+	var r lbstats.Registry
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 150 {
+				a := r.Begin("f")
+				a.Select("a", 0)
+				a.Forward("a", "w", time.Now())
+				a.Finish(lbstats.Timing{Response: time.Millisecond}, lbstats.Warm, 200, time.Now())
+			}
+		}()
+	}
+	for range 50 {
+		v := r.Snapshot()
+		for _, f := range v.Functions {
+			f.Timings()
+		}
+	}
+	wg.Wait()
+	v := r.Snapshot()
+	f := v.Functions[0]
+	times, _ := f.Timings()
+	if f.Completed != 600 || f.InFlight != 0 || f.Pending != 0 || len(f.Recent) != 5 || times.Response.Count != 500 || v.Targets["w"].Completed != 600 {
+		t.Fatalf("lost concurrent updates: %+v", f)
 	}
 }

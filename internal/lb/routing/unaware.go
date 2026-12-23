@@ -17,7 +17,8 @@ import (
 )
 
 type ArchitectureUnawareBalancer struct {
-	mu sync.Mutex
+	mu   sync.Mutex
+	live lbstats.Registry
 
 	// instead of classic lists we will use hashRings (see topology/ring.go) to implement a consistent hashing technique
 	hashRing *topology.HashRing
@@ -69,7 +70,8 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		return candidate
 	}
 
-	funcName := extractFunctionName(c)        // get function's name from request's URL
+	funcName := extractFunctionName(c) // get function's name from request's URL
+	attempt := proxy.Begin(c, &b.live, funcName)
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
 		lbstats.Counters.UnknownFunction.Add(1)
@@ -80,12 +82,13 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	reqID := shortuuid.New()
 	c.Request().Header.Set("Serverledge-MAB-Request-ID", reqID)
 
+	attempt.Select("all", fun.SLOTargetS)
 	candidate := b.hashRing.Get(fun)
 
 	if candidate != nil {
 		// Remove the memory that this function will use (this will then be updated again once the function is executed)
 		topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, -fun.CPUDemand)
-		proxy.Forward(c, topology.GetTargetMachineTag(candidate), 0)
+		proxy.Forward(c, topology.GetTargetMachineTag(candidate), "all", candidate.Name, 0)
 	} else {
 		lbstats.Counters.NoCandidate.Add(1)
 	}
@@ -119,6 +122,7 @@ func (b *ArchitectureUnawareBalancer) RemoveTarget(name string) bool {
 	defer b.mu.Unlock()
 
 	topology.NodeMetrics.Remove(name)
+	b.live.RemoveTarget(name)
 
 	if b.hashRing.RemoveByName(name) {
 		return true

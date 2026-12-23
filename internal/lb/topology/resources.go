@@ -14,6 +14,7 @@ type NodeMetric struct {
 	TotalMemoryMB int64
 	FreeMemoryMB  int64
 	LastUpdate    int64
+	LastFeedback  time.Time
 	TotalCPU      float64
 	FreeCPU       float64
 }
@@ -48,6 +49,7 @@ func (c *NodeMetricCache) Update(nodeName string, freeMemMB int64, totalMemMB in
 		TotalMemoryMB: totalMemMB,
 		FreeMemoryMB:  freeMemMB,
 		LastUpdate:    updateTime,
+		LastFeedback:  time.Now().UTC(),
 		FreeCPU:       freeCpu,
 	}
 }

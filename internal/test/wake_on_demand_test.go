@@ -95,7 +95,9 @@ func TestWakeOnDemandHolderCoalescesWakeAndReleasesAllWaiters(t *testing.T) {
 		t.Fatal("timed out waiting for waker to be invoked")
 	}
 	// Give all goroutines a moment to enter the select before NotifyReady.
-	time.Sleep(25 * time.Millisecond)
+	waitForPlatformCondition(t, "all wake waiters", time.Second, func() bool {
+		return holder.Snapshot()["amd64"].Stats.Waiting == numWaiters
+	})
 	holder.NotifyReady("amd64")
 	wg.Wait()
 	close(results)
@@ -104,6 +106,11 @@ func TestWakeOnDemandHolderCoalescesWakeAndReleasesAllWaiters(t *testing.T) {
 		if !ok {
 			t.Fatal("expected all held requests to be released with woken=true")
 		}
+	}
+	stats := holder.Snapshot()["amd64"].Stats
+	op, hold := stats.Durations()
+	if stats.Waiting != 0 || stats.Ready != 1 || stats.Released != numWaiters || op.Count != 1 || hold.Count != numWaiters {
+		t.Fatalf("incorrect coalesced wake accounting: %+v", stats)
 	}
 	if got := wakeCalls.Load(); got != 1 {
 		t.Fatalf("expected concurrent holds to trigger wake exactly once, got %d", got)
@@ -140,6 +147,10 @@ func TestWakeOnDemandHolderTimeoutCancelAndWakerFailureReset(t *testing.T) {
 	case <-secondAttempt:
 	case <-time.After(time.Second):
 		t.Fatalf("expected second hold to re-trigger wake after failure reset, got attempts=%d", attempts.Load())
+	}
+	s := holder.Snapshot()["arm64"].Stats
+	if s.Triggered != 2 || s.Failed != 1 || s.Timeouts != 1 || s.Cancelled != 1 || s.Waiting != 0 {
+		t.Fatalf("incorrect failed/cancelled wake accounting: %+v", s)
 	}
 	// Unregistered ring returns false immediately.
 	if holder.HoldAndWake(context.Background(), "unknown") {

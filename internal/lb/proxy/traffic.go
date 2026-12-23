@@ -14,6 +14,8 @@ import (
 
 type invocation struct {
 	started   time.Time
+	attempt   lbstats.Attempt
+	result    lbstats.Result
 	timing    lbstats.Timing
 	window    *lbstats.TimingWindow
 	handle    lbstats.RingRequestHandle
@@ -24,15 +26,27 @@ func IsInvoke(req *http.Request) bool {
 	return strings.HasPrefix(req.URL.Path, "/invoke/")
 }
 
+// Begin attaches the live counters only when a proxy will finalize the request.
+func Begin(c echo.Context, registry *lbstats.Registry, name string) *lbstats.Attempt {
+	request, ok := c.Request().Context().Value(invocationKey{}).(*invocation)
+	if !ok {
+		return nil
+	}
+	request.attempt = registry.Begin(name)
+	return &request.attempt
+}
+
 // Forward marks the handoff to Echo, including attempts that fail before
 // receiving a worker response. A missing tag must not hide a global attempt.
-func Forward(c echo.Context, tag string, wakeWait time.Duration) {
+func Forward(c echo.Context, tag, ring, target string, wakeWait time.Duration) {
 	request, ok := c.Request().Context().Value(invocationKey{}).(*invocation)
 	if !ok {
 		return
 	} // Standalone routing decisions have no proxy completion.
 	request.timing.WakeWait = wakeWait
-	request.timing.Routing = time.Since(request.started) - wakeWait
+	now := time.Now()
+	request.timing.Routing = now.Sub(request.started) - wakeWait
+	request.attempt.Forward(ring, target, now)
 	request.handle = lbstats.RingTelemetry.StartRequest(tag)
 	request.forwarded = true
 	lbstats.Counters.Forwarded.Add(1)
@@ -41,7 +55,10 @@ func Forward(c echo.Context, tag string, wakeWait time.Duration) {
 
 // Echo writes uncommitted errors after the middleware unwinds. Use its HTTP
 // error code here instead of counting the response's initial 200.
-func finishInvocation(c echo.Context, forwarded, panicked bool, err error) {
+func finishInvocation(c echo.Context, request *invocation, panicked bool, err error) {
+	now := time.Now()
+	request.timing.Response = now.Sub(request.started)
+	forwarded := request.forwarded
 	counts := &lbstats.Counters
 	counts.Pending.Add(-1)
 	counts.CompletedRequests.Add(1)
@@ -63,24 +80,34 @@ func finishInvocation(c echo.Context, forwarded, panicked bool, err error) {
 	}
 	if c.Request().Context().Err() != nil || (err != nil && status == middleware.StatusCodeContextCanceled) {
 		counts.Cancelled.Add(1)
-		return
-	}
-	if !forwarded {
-		return
-	}
-	switch {
-	case err != nil || panicked:
-		counts.ProxyErrors.Add(1)
-		var op *net.OpError
-		var network net.Error
-		if errors.As(err, &network) && network.Timeout() {
-			counts.Timeouts.Add(1)
-		} else if errors.As(err, &op) && op.Op == "dial" {
-			counts.ConnectionFailures.Add(1)
+		request.result = lbstats.Cancelled
+	} else if !forwarded {
+		request.result = lbstats.Rejected
+	} else {
+		switch {
+		case err != nil || panicked:
+			request.result = lbstats.Failed
+			counts.ProxyErrors.Add(1)
+			var op *net.OpError
+			var network net.Error
+			if errors.As(err, &network) && network.Timeout() {
+				counts.Timeouts.Add(1)
+			} else if errors.As(err, &op) && op.Op == "dial" {
+				counts.ConnectionFailures.Add(1)
+			}
+		case status == http.StatusTooManyRequests:
+			counts.WorkerRejections.Add(1)
+			request.result = lbstats.Rejected
+		case status >= 500:
+			counts.WorkerErrors.Add(1)
+			request.result = lbstats.Failed
+		case status >= 400:
+			request.result = lbstats.Failed
+		case request.window != nil:
+			request.window.Record(request.timing)
+		default:
+			request.result = lbstats.Other
 		}
-	case status == http.StatusTooManyRequests:
-		counts.WorkerRejections.Add(1)
-	case status >= 500:
-		counts.WorkerErrors.Add(1)
 	}
+	request.attempt.Finish(request.timing, request.result, status, now)
 }

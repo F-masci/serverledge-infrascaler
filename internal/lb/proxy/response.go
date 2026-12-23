@@ -94,8 +94,10 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 			switch warmStartStr {
 			case "true", "false":
 				if warmStartStr == "true" {
+					request.result = lbstats.Warm
 					lbstats.Counters.WarmStarts.Add(1)
 				} else {
+					request.result = lbstats.Cold
 					lbstats.Counters.ColdStarts.Add(1)
 				}
 				request.window = &lbstats.SyncTimings
@@ -105,6 +107,7 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 			default:
 				var ack function.AsyncResponse
 				if json.Unmarshal(bodyBytes, &ack) == nil && ack.ReqId != "" {
+					request.result = lbstats.Async
 					request.window = &lbstats.AsyncTimings
 					lbstats.Counters.AsyncAccepted.Add(1)
 				} else {

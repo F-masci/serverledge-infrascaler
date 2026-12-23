@@ -2,10 +2,12 @@ package lb
 
 import (
 	"fmt"
-	"strings"
+	"strconv"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/lb/routing/policy"
+	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 	"github.com/serverledge-faas/serverledge/internal/ui"
 )
 
@@ -26,7 +28,7 @@ func NewDashboard(meta DashboardMeta, uiCfg ui.Config, logs *ui.LogBuffer, color
 	holdS := config.GetFloat(config.LB_HOLD_TIMEOUT_S, 0.0)
 	etcdAddr := config.GetString(config.ETCD_ADDRESS, "localhost:2379")
 
-	holdText := "disabled"
+	holdText := "unset"
 	if holdS > 0 {
 		holdText = fmt.Sprintf("%.1fs", holdS)
 	}
@@ -40,7 +42,7 @@ func NewDashboard(meta DashboardMeta, uiCfg ui.Config, logs *ui.LogBuffer, color
 		{Key: "Listen", Value: fmt.Sprintf(":%d", port)},
 		{Key: "Mode", Value: fmt.Sprintf("%s (arch-aware=%t)", mode, archAware)},
 		{Key: "Hash ring", Value: fmt.Sprintf("%d replicas · refresh %ds", replicas, refreshS)},
-		{Key: "Hold timeout", Value: holdText},
+		{Key: "Default hold", Value: holdText},
 		{Key: "etcd", Value: etcdAddr},
 		{Key: "Config", Value: confDisplay},
 	}
@@ -48,57 +50,77 @@ func NewDashboard(meta DashboardMeta, uiCfg ui.Config, logs *ui.LogBuffer, color
 	return ui.NewDashboard(ui.DashboardOptions{
 		Title:           fmt.Sprintf("lb · %s", meta.Area),
 		StaticConfig:    staticCfg,
-		MetricsProvider: lbDashboardSections,
+		Layout:          lbDashboardSections,
 		Logs:            logs,
 		RefreshInterval: uiCfg.RefreshInterval,
 		Color:           color,
 	})
 }
 
-func lbDashboardSections() []ui.Section {
+func lbDashboardSections(width, rows int) []ui.Section {
 	s := Stats()
-
-	coldPct := 0.0
-	if feedback := s.WarmStarts + s.ColdStarts; feedback > 0 {
-		coldPct = (float64(s.ColdStarts) / float64(feedback)) * 100.0
-	}
-
-	ringLines := make([]string, 0, len(s.Rings))
-	for _, r := range s.Rings {
-		wakeTag := ""
-		if r.WakeEnabled {
-			wakeTag = " · wake"
+	var sections []ui.Section
+	add := func(title string, lines []string, limit int) {
+		n := min(len(lines), limit, rows-2)
+		if n <= 0 {
+			return
 		}
-		archPart := ""
-		if r.Arch != "" {
-			archPart = fmt.Sprintf(" (%s)", r.Arch)
+		sections = append(sections, ui.Section{Title: title, Lines: lines[:n]})
+		rows -= n + 2
+	}
+	compact := width < 68
+	traffic := []string{
+		fmt.Sprintf("%d workers · %d rings · %d pending", s.Workers, len(s.Inventory), s.Pending),
+		fmt.Sprintf("In flight %d · waiting for wake %d", s.InFlight, s.WaitingWake),
+		fmt.Sprintf("Received %d · completed %d · other %d", s.InvokeRequests, s.CompletedRequests, s.NonInvokeRequests),
+		fmt.Sprintf("Rejected %d · errors %d · cancelled %d", s.LocalRejections()+s.WorkerRejections, s.WorkerErrors+s.ProxyErrors, s.Cancelled),
+	}
+	if !compact {
+		traffic = append(traffic, fmt.Sprintf("Warm %d · cold %d · async %d · fallback %d · targets +%d/-%d", s.WarmStarts, s.ColdStarts, s.AsyncAccepted, s.Fallbacks, s.TargetsAdded, s.TargetsRemoved))
+		if t := lbstats.SyncTimings.Snapshot(); t.Response.Count > 0 {
+			traffic = append(traffic, fmt.Sprintf("Sync · mean %.2f ms · p95 %.2f ms · p99 %.2f ms", t.Response.Mean().Seconds()*1000, t.ResponseQuantiles.P95.Seconds()*1000, t.ResponseQuantiles.P99.Seconds()*1000))
 		}
-		ringLines = append(ringLines, fmt.Sprintf(
-			"• %s%s: %d nodes · in-flight %d · arrivals %d · rej %d%s",
-			r.RingID, archPart, r.Nodes, r.InFlight, r.Arrivals, r.Rejections, wakeTag,
-		))
+		if s.Mode == policy.MAB {
+			m := mab.GlobalDecisionStats.Snapshot()
+			traffic = append(traffic, fmt.Sprintf("MAB · direct %d · fallback %d · cancelled %d", m.DirectExecutions, m.FallbackExecutions, m.CancelledDecisions))
+		}
 	}
-
-	ringsSummary := fmt.Sprintf("%d rings · %d nodes", len(s.Rings), s.TotalNodes)
-	if len(s.Rings) == 0 {
-		ringsSummary = "0 rings · 0 nodes"
+	add("Routing & traffic", traffic, len(traffic))
+	var rings, targets, functions, recent []string
+	for _, r := range s.Inventory {
+		v := s.Rings[r.ID]
+		line := fmt.Sprintf("%s · %s · %d nodes · %d sent", r.ID, r.State, len(r.Targets), v.Forwarded)
+		if !compact {
+			line += fmt.Sprintf(" · %d active · %d rejected · %d fallback in", v.InFlight, v.Rejected, v.FallbackIn)
+		}
+		if w := r.Wake; w != nil {
+			line += fmt.Sprintf(" · %d waiting", w.Stats.Waiting)
+			if !compact {
+				line += fmt.Sprintf(" · wake %d/%d ready · %d timeouts", w.Stats.Ready, w.Stats.Triggered, w.Stats.Timeouts)
+			}
+		}
+		rings = append(rings, line)
+		for _, t := range r.Targets {
+			if len(targets) >= 5 {
+				break
+			}
+			a := s.Targets[t.ID]
+			targets = append(targets, fmt.Sprintf("%s · %d sent · %d active · %d rejected · %d errors", t.ID, a.Forwarded, a.InFlight, a.Rejected, a.Errors))
+		}
 	}
-
-	sec := ui.Section{
-		Title: "Routing & Traffic",
-		Items: []ui.KV{
-			{Key: "Topology", Value: ringsSummary},
-			{Key: "In-flight", Value: fmt.Sprintf("%d", s.InFlight)},
-			{Key: "Requests", Value: fmt.Sprintf("%d invoke · %d other", s.InvokeRequests, s.NonInvokeRequests)},
-			{Key: "Completed", Value: fmt.Sprintf("%d · cold %.1f%% of feedback", s.CompletedRequests, coldPct)},
-			{Key: "Rejections", Value: fmt.Sprintf("%d · fallbacks %d", s.LocalRejections()+s.WorkerRejections, s.Fallbacks)},
-			{Key: "Wake-on-demand", Value: fmt.Sprintf("%d triggered · %d timeouts", s.WakeTriggered, s.WakeTimeouts)},
-			{Key: "Membership", Value: fmt.Sprintf("+%d added · -%d removed", s.TargetsAdded, s.TargetsRemoved)},
-		},
+	add("Rings", rings, max(1, rows/3))
+	for _, i := range s.Recent {
+		line := fmt.Sprintf("%s · %.2f ms · %s", i.Result, i.Elapsed.Seconds()*1000, strconv.QuoteToGraphic(i.Function))
+		if !compact {
+			line += fmt.Sprintf(" · %s → %s · %s", i.Selected, i.Forwarded, i.Target)
+		}
+		recent = append(recent, line)
 	}
-	if len(ringLines) > 0 {
-		sec.Lines = append([]string{""}, ringLines...)
+	add("Latest invocations", recent, 5)
+	for _, f := range s.Functions[:min(5, len(s.Functions))] {
+		functions = append(functions, fmt.Sprintf("%s · %d received · %d pending · %d SLO misses / %d", strconv.QuoteToGraphic(f.Name), f.Received, f.Pending, f.SLOViolated, f.SLOEvaluated))
 	}
-	_ = strings.TrimSpace // keep imports clean if adjusted later
-	return []ui.Section{sec}
+	add("Recent functions", functions, 5)
+	add("Workers", targets, 5)
+	return sections
 }

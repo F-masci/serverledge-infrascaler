@@ -15,6 +15,7 @@ import (
 type RingWaker func(ctx context.Context, ringID string) error
 
 type wakeRingEntry struct {
+	stats       lbstats.Wake
 	arch        string
 	holdTimeout time.Duration
 	waker       RingWaker
@@ -136,6 +137,8 @@ func (h *Holder) HoldAndWake(ctx context.Context, ringID string) bool {
 		return false
 	}
 
+	started := time.Now()
+	entry.stats.Waiting++
 	holdTimeout := entry.holdTimeout
 	readyCh := entry.readyCh
 
@@ -151,29 +154,35 @@ func (h *Holder) HoldAndWake(ctx context.Context, ringID string) bool {
 	waker := entry.waker
 	if shouldWake {
 		entry.waking = true
+		entry.stats.Start(started)
 	}
 
 	h.mu.Unlock()
 
 	if shouldWake {
-		go h.triggerWake(ringID, holdTimeout, waker)
+		go h.triggerWake(ringID, holdTimeout, waker, readyCh)
 	}
 
 	timer := time.NewTimer(holdTimeout)
 	defer timer.Stop()
 
+	var ready, cancelled bool
 	select {
 	case <-readyCh:
-		return true
+		ready = true
 	case <-timer.C:
-		return false
 	case <-ctx.Done():
-		return false
+		cancelled = true
 	}
+	elapsed := time.Since(started)
+	h.mu.Lock()
+	entry.stats.Release(elapsed, ready, cancelled)
+	h.mu.Unlock()
+	return ready
 }
 
 // triggerWake invokes waker with a bounded timeout and resets the waking flag on failure.
-func (h *Holder) triggerWake(ringID string, holdTimeout time.Duration, waker RingWaker) {
+func (h *Holder) triggerWake(ringID string, holdTimeout time.Duration, waker RingWaker, readyCh chan struct{}) {
 	wakeCtx, cancel := context.WithTimeout(context.Background(), holdTimeout)
 	defer cancel()
 
@@ -182,7 +191,9 @@ func (h *Holder) triggerWake(ringID string, holdTimeout time.Duration, waker Rin
 	if err := waker(wakeCtx, ringID); err != nil {
 		logging.L().Warn("wake-on-demand trigger failed", "ring", ringID, "err", err)
 		h.mu.Lock()
-		if e, exists := h.rings[ringID]; exists {
+		// A late RPC failure belongs to the original wake cycle only.
+		if e, exists := h.rings[ringID]; exists && e.readyCh == readyCh {
+			e.stats.Finish(time.Now(), false)
 			e.waking = false
 		}
 		h.mu.Unlock()
@@ -203,6 +214,7 @@ func (h *Holder) NotifyReady(ringID string) {
 		return
 	}
 
+	entry.stats.Finish(time.Now(), true)
 	close(entry.readyCh)
 	entry.readyCh = make(chan struct{})
 	entry.waking = false
@@ -216,4 +228,24 @@ func (h *Holder) Enabled() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.rings) > 0
+}
+
+type RingStatus struct {
+	Arch    string
+	Timeout time.Duration
+	Waking  bool
+	Stats   lbstats.Wake
+}
+
+func (h *Holder) Snapshot() map[string]RingStatus {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make(map[string]RingStatus, len(h.rings))
+	for k, e := range h.rings {
+		out[k] = RingStatus{Arch: e.arch, Timeout: e.holdTimeout, Waking: e.waking, Stats: e.stats.Clone()}
+	}
+	return out
 }

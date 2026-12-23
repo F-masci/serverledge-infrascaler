@@ -114,17 +114,19 @@ func (s *DecisionStorage) Reset() {
 }
 
 type DecisionStatsSnapshot struct {
-	DirectExecutions   int64
-	FallbackExecutions int64
-	CancelledDecisions int64
+	InvalidFeedback, MissingFeedback int64
+	DirectExecutions                 int64
+	FallbackExecutions               int64
+	CancelledDecisions               int64
 }
 
 type DecisionStats struct {
 	mu sync.RWMutex
 
-	directExecutions   int64
-	fallbackExecutions int64
-	cancelledDecisions int64
+	directExecutions                 int64
+	fallbackExecutions               int64
+	cancelledDecisions               int64
+	invalidFeedback, missingFeedback int64
 }
 
 var GlobalDecisionStats = &DecisionStats{}
@@ -142,11 +144,17 @@ func (s *DecisionStats) RecordResolved(fallback bool) DecisionStatsSnapshot {
 	return s.snapshotLocked()
 }
 
-func (s *DecisionStats) RecordCancelled() DecisionStatsSnapshot {
+func (s *DecisionStats) RecordCancelled(reason string) DecisionStatsSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.cancelledDecisions++
+	switch reason {
+	case "proxy_completed_without_claimed_feedback", "missing_execution_tag":
+		s.missingFeedback++
+	case "malformed_response_body", "function_mismatch", "invalid_invoke_path":
+		s.invalidFeedback++
+	}
 
 	return s.snapshotLocked()
 }
@@ -165,6 +173,7 @@ func (s *DecisionStats) Reset() {
 	s.directExecutions = 0
 	s.fallbackExecutions = 0
 	s.cancelledDecisions = 0
+	s.invalidFeedback, s.missingFeedback = 0, 0
 }
 
 func (s *DecisionStats) snapshotLocked() DecisionStatsSnapshot {
@@ -172,6 +181,8 @@ func (s *DecisionStats) snapshotLocked() DecisionStatsSnapshot {
 		DirectExecutions:   s.directExecutions,
 		FallbackExecutions: s.fallbackExecutions,
 		CancelledDecisions: s.cancelledDecisions,
+		InvalidFeedback:    s.invalidFeedback,
+		MissingFeedback:    s.missingFeedback,
 	}
 }
 
@@ -199,7 +210,7 @@ func ResolveDecisionWithoutFeedback(decision DecisionRecord, reason string) bool
 		resolved = true
 	}
 
-	stats := GlobalDecisionStats.RecordCancelled()
+	stats := GlobalDecisionStats.RecordCancelled(reason)
 	logMABDecisionCancelled(decision, reason, stats, GlobalBanditManager != nil)
 
 	return resolved
@@ -263,4 +274,12 @@ func CancelDecision(reqID string, reason string) bool {
 
 	ResolveDecisionWithoutFeedback(decision, reason)
 	return true
+}
+
+// Pending counts decisions still awaiting proxy feedback. The scan happens
+// only on a monitoring read, never on a selection.
+func (s *DecisionStorage) Pending() int {
+	n := 0
+	s.data.Range(func(_, _ any) bool { n++; return true })
+	return n
 }

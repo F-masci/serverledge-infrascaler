@@ -24,11 +24,8 @@ var (
 // The live view never reads or resets the IC's per-ring control windows.
 func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		rings := b.Rings()
-		workers := 0
-		for _, r := range rings {
-			workers += r.Nodes
-		}
+		view := b.Live()
+		rings, targets := inventory(view)
 		mode, wake := b.Mode()
 		t := lbstats.Counters.Snapshot()
 		now := time.Now().UTC()
@@ -46,6 +43,13 @@ func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 			"mab_enabled":        aware && mode == policy.MAB,
 			"wake_enabled":       wake,
 			"stats": echo.Map{
+				"rings":                             rings,
+				"targets":                           targets,
+				"functions":                         functions(view.Functions),
+				"function_limit":                    lbstats.MaxFunctions,
+				"untracked_function_requests_total": view.Skipped,
+				"recent":                            history(view.Recent),
+				"mab":                               decisions(aware && mode == policy.MAB),
 				"timing": echo.Map{
 					"window_size": window.DefaultSize,
 					"sync":        timingStats(lbstats.SyncTimings.Snapshot()),
@@ -53,7 +57,7 @@ func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 				},
 				"topology": echo.Map{
 					"rings":                 len(rings),
-					"workers":               workers,
+					"workers":               view.Workers,
 					"targets_added_total":   t.TargetsAdded,
 					"targets_removed_total": t.TargetsRemoved,
 				},
@@ -95,8 +99,10 @@ func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 					"upstream_timeouts_total":   t.Timeouts,
 				},
 				"routing": echo.Map{
-					"fallbacks_total":      t.Fallbacks,
-					"wake_triggered_total": t.WakeTriggered,
+					"matrix":                routes(view.Routes),
+					"matrix_overflow_total": view.Overflow,
+					"fallbacks_total":       t.Fallbacks,
+					"wake_triggered_total":  t.WakeTriggered,
 				},
 			},
 		})

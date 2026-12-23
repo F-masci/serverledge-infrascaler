@@ -21,7 +21,8 @@ import (
 )
 
 type ArchitectureAwareBalancer struct {
-	mu sync.Mutex
+	mu   sync.Mutex
+	live lbstats.Registry
 
 	// mode is the architecture/tag selection strategy: "RoundRobin", "MAB" or "Random".
 	mode string
@@ -171,7 +172,8 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		return candidate
 	}
 
-	funcName := extractFunctionName(c)        // get function's name from request's URL
+	funcName := extractFunctionName(c) // get function's name from request's URL
+	attempt := proxy.Begin(c, &b.live, funcName)
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
 		lbstats.Counters.UnknownFunction.Add(1)
@@ -208,6 +210,8 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		proxy.SetHardwareNotSupported(c, funcName)
 		return nil
 	}
+
+	attempt.Select(targetTag, fun.SLOTargetS)
 
 	// Policy-first scale-to-zero: if the selected ring currently has 0 ready nodes
 	// and is wakeable, hold the request and trigger wake-on-demand on that specific ring.
@@ -347,7 +351,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// reports its real free memory through response headers.
 	topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, 0)
 
-	proxy.Forward(c, candidateTag, wakeWait)
+	proxy.Forward(c, candidateTag, candidateTag, candidate.Name, wakeWait)
 
 	logging.L().Debug("selected target",
 		"function", funcName,
@@ -440,6 +444,7 @@ func (b *ArchitectureAwareBalancer) RemoveTarget(name string) bool {
 	defer b.mu.Unlock()
 
 	topology.NodeMetrics.Remove(name)
+	b.live.RemoveTarget(name)
 
 	for _, tag := range b.architectures {
 		ring := b.rings[tag]

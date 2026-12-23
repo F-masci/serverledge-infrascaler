@@ -64,6 +64,9 @@ func logInvalidObservabilityMetrics(policy string, functionName string, arm stri
 
 func recordInvalidExecutionFeedback(policy string, functionName string, arm string, reason string, feedback ExecutionFeedback) {
 
+	GlobalDecisionStats.mu.Lock()
+	GlobalDecisionStats.invalidFeedback++
+	GlobalDecisionStats.mu.Unlock()
 	GlobalColdStartStats.RecordInvalid(functionName, arm)
 	logMABInvalidExecutionFeedback(policy, functionName, arm, reason, feedback)
 	logCurrentColdStartStats(policy, functionName, arm)

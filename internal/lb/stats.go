@@ -1,7 +1,6 @@
 package lb
 
 import (
-	"sort"
 	"sync"
 
 	"github.com/serverledge-faas/serverledge/internal/lb/routing"
@@ -19,65 +18,22 @@ func setActiveBalancer(b routing.Balancer) {
 	activeBalancerMu.Unlock()
 }
 
-// RingSummary captures the live node count and current telemetry window of a single LB ring.
-type RingSummary struct {
-	RingID      string
-	Arch        string
-	Nodes       int
-	InFlight    int64
-	Arrivals    int64
-	Rejections  int64
-	ColdRate    float64
-	WakeEnabled bool
-}
-
-// RuntimeStats is a point-in-time snapshot of the Load Balancer's routing state and traffic counters.
+// RuntimeStats combines process totals with the balancer's live view.
+// Neither the dashboard nor /monitoring depends on the IC observation cycle.
 type RuntimeStats struct {
-	TotalNodes int
 	lbstats.Traffic
-	Rings []RingSummary
+	routing.LiveView
+	Mode string
 }
 
-// Stats returns a thread-safe live snapshot of the Load Balancer's active rings and counters.
 func Stats() RuntimeStats {
-	tel := lbstats.RingTelemetry.SnapshotAll(false)
-
 	stats := RuntimeStats{Traffic: lbstats.Counters.Snapshot()}
-
 	activeBalancerMu.RLock()
 	b := activeBalancer
 	activeBalancerMu.RUnlock()
-
-	ringMap := make(map[string]*RingSummary)
-
 	if b != nil {
-		for _, ring := range b.Rings() {
-			ringMap[ring.ID] = &RingSummary{RingID: ring.ID, Arch: ring.Arch, Nodes: ring.Nodes, WakeEnabled: ring.WakeEnabled}
-			stats.TotalNodes += ring.Nodes
-		}
+		stats.LiveView = b.Live()
+		stats.Mode, _ = b.Mode()
 	}
-	for ringID, snap := range tel.Rings {
-		rs, ok := ringMap[ringID]
-		if !ok {
-			rs = &RingSummary{RingID: ringID}
-			ringMap[ringID] = rs
-		}
-		rs.InFlight = snap.BacklogCount
-		rs.Arrivals = snap.RecentArrivals
-		rs.Rejections = snap.IntervalRejections
-		rs.ColdRate = snap.IntervalColdStartRate
-
-	}
-
-	names := make([]string, 0, len(ringMap))
-	for name := range ringMap {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	stats.Rings = make([]RingSummary, 0, len(names))
-	for _, name := range names {
-		stats.Rings = append(stats.Rings, *ringMap[name])
-	}
-
 	return stats
 }

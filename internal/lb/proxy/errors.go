@@ -68,11 +68,7 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			if request == nil {
 				return
 			}
-			if request.window != nil && !panicked && err == nil && c.Request().Context().Err() == nil {
-				request.timing.Response = time.Since(request.started)
-				request.window.Record(request.timing)
-			}
-			finishInvocation(c, request.forwarded, panicked, err)
+			finishInvocation(c, request, panicked, err)
 			if request.forwarded {
 				status := c.Response().Status
 				rejected := panicked || err != nil ||
