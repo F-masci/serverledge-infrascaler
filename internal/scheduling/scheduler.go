@@ -107,21 +107,28 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 
 	switch decision.action {
 	case DROP:
-		worker.Default.RecordDrop()
+		worker.Default.RecordDrop(r.Fun.Name, async, decision.reason, time.Since(r.Arrival))
 		return nil, node.OutOfResourcesErr
 	case EXEC_REMOTE:
 		worker.Default.RecordOffload()
+		var err error
 		if async {
-			return nil, OffloadAsync(r, decision.remoteHost)
+			err = OffloadAsync(r, decision.remoteHost)
+		} else {
+			err = Offload(req, decision.remoteHost)
 		}
-		err := Offload(req, decision.remoteHost)
+		worker.Default.RecordOffloadResult(r.Fun.Name, async, err != nil, time.Since(r.Arrival))
+		if async {
+			return nil, err
+		}
 		return req.ExecutionReport, err
 	case EXEC_LOCAL:
+		worker.Default.RecordLocalDecision()
 		req.dispatchedAt = time.Now()
 		err := Execute(decision.cont, req, decision.useWarm)
 		worker.Default.RecordExecution(worker.Execution{
 			Area: node.LocalNode.Area, Function: r.Fun.Name,
-			Warm: decision.useWarm, Success: err == nil, Async: async, Timing: req.timing,
+			Warm: decision.useWarm, Success: err == nil, Async: async, Timing: req.timing, SLOTargetS: r.Fun.SLOTargetS,
 			Duration: req.Duration, InitTime: req.InitTime, OutputBytes: len(req.Result),
 		})
 		return req.ExecutionReport, err
@@ -130,8 +137,8 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 	}
 }
 
-func dropRequest(r *scheduledRequest) {
-	r.decisionChannel <- schedDecision{action: DROP}
+func dropRequest(r *scheduledRequest, reason worker.DropReason) {
+	r.decisionChannel <- schedDecision{action: DROP, reason: reason}
 }
 
 func execLocally(r *scheduledRequest, c *container.Container, warmStart bool) {
@@ -152,11 +159,11 @@ func handleCloudOffload(r *scheduledRequest) {
 	offloadingTarget, _ := peer.RemoteTarget()
 	if offloadingTarget == nil {
 		logging.L().Warn("no remote offloading target available; dropping request", "function", r.Fun.Name)
-		r.decisionChannel <- schedDecision{action: DROP}
+		dropRequest(r, worker.NoOffloadTarget)
 		// TODO check if this is a correct assumption to make
 	} else if offloadingTarget.IsLoadBalancer || r.Fun.SupportsArch(offloadingTarget.Arch) {
 		handleOffload(r, offloadingTarget.APIUrl())
 	} else {
-		dropRequest(r)
+		dropRequest(r, worker.UnsupportedArchitecture)
 	}
 }

@@ -15,6 +15,8 @@ type DashboardOptions struct {
 	Title           string
 	StaticConfig    []KV
 	MetricsProvider func() []Section
+	// Layout receives the panel content width and total rows available for metrics.
+	Layout          func(width, rows int) []Section
 	Logs            *LogBuffer
 	RefreshInterval time.Duration
 	Color           bool
@@ -165,21 +167,32 @@ func (d *Dashboard) RenderFrame(width, height int) string {
 	if len(cfgLines) == 0 {
 		cfgLines = []string{"—"}
 	}
+	if d.opts.Layout != nil && height < 27 {
+		cfgLines = cfgLines[:1]
+	}
 	renderPanel(&b, title, meta, cfgLines, width, d.opts.Color)
 
 	// 2. Component-specific dynamic metrics panels
-	if d.opts.MetricsProvider != nil {
-		for _, sec := range d.opts.MetricsProvider() {
-			var lines []string
-			if len(sec.Items) > 0 {
-				lines = append(lines, renderKVGrid(sec.Items, contentWidth, d.opts.Color)...)
-			}
-			lines = append(lines, sec.Lines...)
-			if len(lines) == 0 {
-				lines = []string{"—"}
-			}
-			renderPanel(&b, sec.Title, "", lines, width, d.opts.Color)
+	var sections []Section
+	if d.opts.Layout != nil {
+		rows := height - len(cfgLines) - 2
+		if d.opts.Logs != nil {
+			rows -= 3
 		}
+		sections = d.opts.Layout(contentWidth, rows)
+	} else if d.opts.MetricsProvider != nil {
+		sections = d.opts.MetricsProvider()
+	}
+	for _, sec := range sections {
+		var lines []string
+		if len(sec.Items) > 0 {
+			lines = append(lines, renderKVGrid(sec.Items, contentWidth, d.opts.Color)...)
+		}
+		lines = append(lines, sec.Lines...)
+		if len(lines) == 0 {
+			lines = []string{"—"}
+		}
+		renderPanel(&b, sec.Title, "", lines, width, d.opts.Color)
 	}
 
 	// 3. Shared bottom panel: fills all remaining vertical space with the latest real log lines.
@@ -187,7 +200,9 @@ func (d *Dashboard) RenderFrame(width, height int) string {
 		usedRows := strings.Count(b.String(), "\n")
 		// Leave 2 rows for the Logs panel top/bottom borders.
 		availRows := height - usedRows - 2
-		if availRows < 3 {
+		if d.opts.Layout != nil {
+			availRows = max(1, availRows)
+		} else if availRows < 3 {
 			availRows = 3
 		}
 

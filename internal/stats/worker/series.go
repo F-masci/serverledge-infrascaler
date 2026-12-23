@@ -69,17 +69,27 @@ type Execution struct {
 	Area, Function       string
 	Warm, Success, Async bool
 	Timing               LocalTiming
+	SLOTargetS           float64
 	Duration, InitTime   float64
 	OutputBytes          int
 }
 
 func (s *Store) RecordExecution(e Execution) {
 	s.recordInvocation(e.Warm, e.Success)
+	sample := localSample{LocalTiming: e.Timing, hasSLO: e.Success && e.Timing.Response > 0 && e.SLOTargetS > 0, met: e.Timing.Response.Seconds() <= e.SLOTargetS}
+	s.history.add(Invocation{Function: e.Function, Async: e.Async, Warm: e.Warm, Failed: !e.Success, Elapsed: e.Timing.Response, SLOEvaluated: sample.hasSLO, SLOMet: sample.hasSLO && sample.met})
 	if !e.Success {
 		return
 	}
 	if e.Timing.Response > 0 {
-		s.timing.recordLocal(TimingKey{Function: e.Function, Async: e.Async, Warm: e.Warm}, e.Timing)
+		if sample.hasSLO {
+			if sample.met {
+				s.sloMet.Add(1)
+			} else {
+				s.sloViolated.Add(1)
+			}
+		}
+		s.timing.recordLocal(TimingKey{Function: e.Function, Async: e.Async, Warm: e.Warm}, sample)
 	}
 	if !s.details.Load() {
 		return

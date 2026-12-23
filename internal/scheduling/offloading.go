@@ -81,6 +81,7 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 		log.Print(err)
 		return err
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// TODO: invalidate offloadingCache[r.Fun.Name] on offload failure (and guard cache maps with a mutex)
 		// so a saturated or unreachable neighbor is not pinned for the full offloading.cache.validity window.
@@ -91,12 +92,6 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 	}
 
 	var response function.Response
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			fmt.Printf("Error while closing offload response body: %s\n", err)
-		}
-	}(resp.Body)
 	body, _ := io.ReadAll(resp.Body)
 	if err = json.Unmarshal(body, &response); err != nil {
 		return err
@@ -131,6 +126,7 @@ func OffloadAsync(r *function.Request, serverUrl string) error {
 		log.Print(err)
 		return err
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Remote returned: %v", resp.StatusCode)
 	}

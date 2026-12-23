@@ -47,6 +47,9 @@ func TestWorkerMonitoring(t *testing.T) {
 	}
 	after := read()
 	a, b := after.Stats, before.Stats
+	if a.DropReasons["unsupported_architecture"]-b.DropReasons["unsupported_architecture"] != 2 || a.WindowSize <= 0 || a.Local == nil || a.Forwarded == nil {
+		t.Fatalf("unexpected worker monitoring data: %+v", a)
+	}
 	if a.Drops-b.Drops != 2 || a.SyncSubmissions-b.SyncSubmissions != 1 || a.AsyncSubmissions-b.AsyncSubmissions != 1 || a.HTTPReceived != b.HTTPReceived || a.InvocationsFail != b.InvocationsFail {
 		t.Fatalf("before %+v after %+v", b, a)
 	}

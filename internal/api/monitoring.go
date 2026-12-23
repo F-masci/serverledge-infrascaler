@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -23,27 +24,38 @@ type MonitoringPool struct {
 
 // MonitoringStats defines the stats object in version 1 of /monitoring.
 type MonitoringStats struct {
-	HTTPReceived     int64            `json:"http_received_total"`
-	HTTPAdmitted     int64            `json:"http_admitted_total"`
-	DrainRejections  int64            `json:"drain_rejections_total"`
-	Draining         bool             `json:"draining"`
-	InFlight         int64            `json:"in_flight"`
-	UsedCPUs         float64          `json:"cpu_allocated"`
-	TotalCPUs        float64          `json:"cpu_total"`
-	BusyMemMB        int64            `json:"memory_busy_mb"`
-	WarmMemMB        int64            `json:"memory_warm_mb"`
-	TotalMemMB       int64            `json:"memory_total_mb"`
-	BusyContainers   int              `json:"containers_busy"`
-	WarmContainers   int              `json:"containers_warm"`
-	SyncSubmissions  int64            `json:"sync_submissions_total"`
-	AsyncSubmissions int64            `json:"async_submissions_total"`
-	InvocationsOK    int64            `json:"local_success_total"`
-	InvocationsFail  int64            `json:"local_failure_total"`
-	WarmStarts       int64            `json:"warm_starts_total"`
-	ColdStarts       int64            `json:"cold_starts_total"`
-	Drops            int64            `json:"drops_total"`
-	Offloads         int64            `json:"offloads_total"`
-	Pools            []MonitoringPool `json:"pools"`
+	QueueLength      int64                  `json:"queue_length"`
+	QueueCapacity    int64                  `json:"queue_capacity"`
+	LocalDecisions   int64                  `json:"local_decisions_total"`
+	OffloadFailures  int64                  `json:"offload_failures_total"`
+	DropReasons      map[string]int64       `json:"drops_by_reason_total"`
+	SLOEvaluated     int64                  `json:"slo_evaluated_total"`
+	SLOMet           int64                  `json:"slo_met_total"`
+	SLOViolated      int64                  `json:"slo_violated_total"`
+	WindowSize       int                    `json:"timing_window_size"`
+	Local            []MonitoringLocal      `json:"local_timings"`
+	Forwarded        []MonitoringForwarding `json:"forwarding_timings"`
+	HTTPReceived     int64                  `json:"http_received_total"`
+	HTTPAdmitted     int64                  `json:"http_admitted_total"`
+	DrainRejections  int64                  `json:"drain_rejections_total"`
+	Draining         bool                   `json:"draining"`
+	InFlight         int64                  `json:"in_flight"`
+	UsedCPUs         float64                `json:"cpu_allocated"`
+	TotalCPUs        float64                `json:"cpu_total"`
+	BusyMemMB        int64                  `json:"memory_busy_mb"`
+	WarmMemMB        int64                  `json:"memory_warm_mb"`
+	TotalMemMB       int64                  `json:"memory_total_mb"`
+	BusyContainers   int                    `json:"containers_busy"`
+	WarmContainers   int                    `json:"containers_warm"`
+	SyncSubmissions  int64                  `json:"sync_submissions_total"`
+	AsyncSubmissions int64                  `json:"async_submissions_total"`
+	InvocationsOK    int64                  `json:"local_success_total"`
+	InvocationsFail  int64                  `json:"local_failure_total"`
+	WarmStarts       int64                  `json:"warm_starts_total"`
+	ColdStarts       int64                  `json:"cold_starts_total"`
+	Drops            int64                  `json:"drops_total"`
+	Offloads         int64                  `json:"offloads_total"`
+	Pools            []MonitoringPool       `json:"pools"`
 }
 
 // WorkerSnapshot is the JSON response for GET /monitoring.
@@ -63,7 +75,7 @@ type WorkerSnapshot struct {
 // GetMonitoring returns the current worker snapshot.
 func GetMonitoring(c echo.Context) error {
 	id := node.LocalNode
-	stats := node.Stats()
+	stats := monitoringStats(node.Stats())
 	now := time.Now().UTC()
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.JSON(http.StatusOK, WorkerSnapshot{
@@ -76,7 +88,7 @@ func GetMonitoring(c echo.Context) error {
 		StartedAt:     workerStartedAt,
 		SampledAt:     now,
 		UptimeSeconds: now.Sub(workerStartedAt).Seconds(),
-		Stats:         monitoringStats(stats),
+		Stats:         stats,
 	})
 }
 
@@ -85,7 +97,19 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 	for i, p := range s.Containers.Pools {
 		pools[i] = MonitoringPool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
 	}
-	return MonitoringStats{
+	v := MonitoringStats{
+		QueueLength: s.Scheduling.QueueLength, QueueCapacity: s.Scheduling.QueueCapacity,
+		LocalDecisions: s.Scheduling.LocalDecisions, OffloadFailures: s.Scheduling.OffloadFailures,
+		DropReasons: map[string]int64{
+			"insufficient_resources":   s.Scheduling.DropReasons[worker.InsufficientResources],
+			"unsupported_architecture": s.Scheduling.DropReasons[worker.UnsupportedArchitecture],
+			"queue_full":               s.Scheduling.DropReasons[worker.QueueFull],
+			"container_error":          s.Scheduling.DropReasons[worker.ContainerError],
+			"no_offload_target":        s.Scheduling.DropReasons[worker.NoOffloadTarget],
+			"offloading_disabled":      s.Scheduling.DropReasons[worker.OffloadingDisabled],
+		},
+		SLOEvaluated: s.Executions.SLOMet + s.Executions.SLOViolated, SLOMet: s.Executions.SLOMet, SLOViolated: s.Executions.SLOViolated,
+		WindowSize:       worker.Default.WindowSize(),
 		HTTPReceived:     s.Admission.HTTPReceived,
 		HTTPAdmitted:     s.Admission.HTTPAdmitted,
 		DrainRejections:  s.Admission.DrainRejections,
@@ -108,4 +132,76 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 		ColdStarts:       s.Executions.ColdStarts,
 		Pools:            pools,
 	}
+	local := worker.Default.LocalTimings()
+	v.Local = make([]MonitoringLocal, 0, len(local))
+	for key, t := range local {
+		q := t.ResponseQuantiles
+		v.Local = append(v.Local, MonitoringLocal{
+			Function: key.Function, Async: key.Async, Warm: key.Warm,
+			Response: monitoringDuration(t.Response), Dispatch: monitoringDuration(t.Dispatch),
+			Queue: monitoringDuration(t.Queue), Preparation: monitoringDuration(t.Preparation),
+			Execution: monitoringDuration(t.Execution), RetryBackoff: monitoringDuration(t.RetryBackoff), Overhead: monitoringDuration(t.Overhead),
+			ResponseQuantiles: map[string]float64{"p50": q.P50.Seconds(), "p90": q.P90.Seconds(), "p95": q.P95.Seconds(), "p99": q.P99.Seconds()},
+			SLOEvaluated:      t.SLOMet + t.SLOViolated, SLOMet: t.SLOMet, SLOViolated: t.SLOViolated,
+		})
+	}
+	sort.Slice(v.Local, func(i, j int) bool {
+		a, b := v.Local[i], v.Local[j]
+		if a.Function != b.Function {
+			return a.Function < b.Function
+		}
+		if a.Async != b.Async {
+			return !a.Async
+		}
+		return !a.Warm && b.Warm
+	})
+	remote := worker.Default.ForwardingTimings()
+	v.Forwarded = make([]MonitoringForwarding, 0, len(remote))
+	for key, t := range remote {
+		v.Forwarded = append(v.Forwarded, MonitoringForwarding{Function: key.Function, Async: key.Async, RoundTrip: monitoringDuration(t)})
+	}
+	sort.Slice(v.Forwarded, func(i, j int) bool {
+		a, b := v.Forwarded[i], v.Forwarded[j]
+		if a.Function != b.Function {
+			return a.Function < b.Function
+		}
+		return !a.Async && b.Async
+	})
+	return v
+}
+
+type MonitoringDuration struct {
+	Count         int     `json:"count"`
+	PositiveCount int     `json:"positive_count"`
+	Sum           float64 `json:"sum_seconds"`
+	Mean          float64 `json:"mean_seconds"`
+	Min           float64 `json:"min_seconds"`
+	Max           float64 `json:"max_seconds"`
+}
+
+func monitoringDuration(d worker.DurationStats) MonitoringDuration {
+	return MonitoringDuration{Count: d.Count, PositiveCount: d.PositiveCount, Sum: d.Sum.Seconds(), Mean: d.Mean().Seconds(), Min: d.Min.Seconds(), Max: d.Max.Seconds()}
+}
+
+type MonitoringLocal struct {
+	Function          string             `json:"function"`
+	Async             bool               `json:"async"`
+	Warm              bool               `json:"warm"`
+	Response          MonitoringDuration `json:"response"`
+	Dispatch          MonitoringDuration `json:"dispatch"`
+	Queue             MonitoringDuration `json:"queue"`
+	Preparation       MonitoringDuration `json:"preparation"`
+	Execution         MonitoringDuration `json:"execution"`
+	RetryBackoff      MonitoringDuration `json:"retry_backoff"`
+	Overhead          MonitoringDuration `json:"overhead"`
+	ResponseQuantiles map[string]float64 `json:"response_quantiles_seconds"`
+	SLOEvaluated      int                `json:"slo_evaluated"`
+	SLOMet            int                `json:"slo_met"`
+	SLOViolated       int                `json:"slo_violated"`
+}
+
+type MonitoringForwarding struct {
+	Function  string             `json:"function"`
+	Async     bool               `json:"async"`
+	RoundTrip MonitoringDuration `json:"round_trip"`
 }

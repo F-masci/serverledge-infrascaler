@@ -3,6 +3,8 @@ package scheduling
 import (
 	"sync"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 type queue interface {
@@ -31,6 +33,7 @@ func newFIFOQueue(n int) queue {
 	if n < 1 {
 		return nil
 	}
+	worker.Default.SetQueue(0, n)
 	return &circularFifoQueue{
 		data:     make([]*scheduledRequest, n),
 		capacity: n,
@@ -59,7 +62,8 @@ func (q *circularFifoQueue) enqueue(v *scheduledRequest) bool {
 	v.queuedAt = time.Now()
 	q.data[q.tail] = v
 	q.tail = (q.tail + 1) % q.capacity
-	q.size = q.size + 1
+	q.size++
+	worker.Default.SetQueue(q.size, q.capacity)
 	return true
 }
 
@@ -69,8 +73,10 @@ func (q *circularFifoQueue) dequeue() *scheduledRequest {
 		return nil
 	}
 	v := q.data[q.head]
+	q.data[q.head] = nil
 	q.head = (q.head + 1) % q.capacity
-	q.size = q.size - 1
+	q.size--
+	worker.Default.SetQueue(q.size, q.capacity)
 
 	now := time.Now()
 	v.timing.Queue = now.Sub(v.queuedAt)
@@ -85,6 +91,7 @@ func (q *circularFifoQueue) front() *scheduledRequest {
 		return nil
 	}
 	v := q.data[q.head]
+	q.data[q.head] = nil
 	return v
 }
 

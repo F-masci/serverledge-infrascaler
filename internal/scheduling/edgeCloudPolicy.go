@@ -5,6 +5,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // CloudEdgePolicy supports only Edge-Cloud Offloading. Executes locally first,
@@ -22,18 +23,20 @@ func (p *CloudEdgePolicy) OnCompletion(_ *function.Function, _ *function.Executi
 func (p *CloudEdgePolicy) OnArrival(r *scheduledRequest) {
 
 	canRunLocally := r.Fun.SupportsArch(node.LocalNode.Arch)
+	reason := worker.UnsupportedArchitecture
 	if canRunLocally {
 		containerID, warm, err := node.AcquireContainer(r.Fun, false)
 		if err == nil {
 			execLocally(r, containerID, warm)
 			return
 		}
+		reason = acquisitionFailure(err)
 	}
 
 	if r.CanDoOffloading {
 		handleCloudOffload(r)
 	} else {
 		log.Printf("Dropping request because cannot exec locally (architecutre is supported: %t) and cannot offload", canRunLocally)
-		dropRequest(r)
+		dropRequest(r, reason)
 	}
 }

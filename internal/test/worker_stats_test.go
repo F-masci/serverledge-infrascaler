@@ -119,3 +119,33 @@ func TestTimingWindow(t *testing.T) {
 		t.Fatal("eviction must remove all windows of a")
 	}
 }
+
+func TestWorkerSLOWindow(t *testing.T) {
+	store := worker.NewStoreWithWindows(3, 1)
+	e := worker.Execution{Function: "resize", Success: true, Timing: worker.LocalTiming{Response: time.Second}}
+	for _, target := range []float64{2, 1, 0.5, 0} {
+		e.SLOTargetS = target
+		store.RecordExecution(e)
+	}
+	e.Success = false
+	e.SLOTargetS = 1
+	store.RecordExecution(e)
+	w := store.LocalTimings()[worker.TimingKey{Function: e.Function}]
+	total := store.Executions()
+	if total.SLOMet != 2 || total.SLOViolated != 1 || w.SLOMet != 1 || w.SLOViolated != 1 || w.Response.Count != 3 {
+		t.Fatalf("unexpected SLO counts: %+v %+v", total, w)
+	}
+}
+
+func TestRecentInvocations(t *testing.T) {
+	store := worker.NewStore()
+	for _, name := range []string{"evicted", "first", "second", "third"} {
+		store.RecordExecution(worker.Execution{Function: name, Success: true})
+	}
+	store.RecordOffloadResult("remote", true, false, time.Millisecond)
+	store.RecordDrop("last", false, worker.QueueFull, time.Millisecond)
+	recent := store.RecentInvocations()
+	if len(recent) != 5 || !recent[0].Dropped || recent[0].Reason != worker.QueueFull || !recent[1].Remote || !recent[1].Async || recent[4].Function != "first" {
+		t.Fatalf("unexpected completion order: %+v", recent)
+	}
+}

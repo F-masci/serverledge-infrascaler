@@ -61,9 +61,15 @@ func (w *window[T]) add(value T, size int) {
 	w.next = (w.next + 1) % size
 }
 
+// Classify at execution time so later target changes do not affect past samples.
+type localSample struct {
+	LocalTiming
+	hasSLO, met bool
+}
+
 type functionWindows struct {
 	entry     *list.Element
-	local     map[TimingKey]*window[LocalTiming]
+	local     map[TimingKey]*window[localSample]
 	forwarded map[ForwardingKey]*window[time.Duration]
 }
 
@@ -83,17 +89,17 @@ func (t *timingStore) touch(name string) *functionWindows {
 	if len(t.functions) == t.limit {
 		delete(t.functions, t.recent.Remove(t.recent.Back()).(string))
 	}
-	f := &functionWindows{entry: t.recent.PushFront(name), local: make(map[TimingKey]*window[LocalTiming]), forwarded: make(map[ForwardingKey]*window[time.Duration])}
+	f := &functionWindows{entry: t.recent.PushFront(name), local: make(map[TimingKey]*window[localSample]), forwarded: make(map[ForwardingKey]*window[time.Duration])}
 	t.functions[name] = f
 	return f
 }
 
-func (t *timingStore) recordLocal(key TimingKey, sample LocalTiming) {
+func (t *timingStore) recordLocal(key TimingKey, sample localSample) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	m := t.touch(key.Function).local
 	if m[key] == nil {
-		m[key] = new(window[LocalTiming])
+		m[key] = new(window[localSample])
 	}
 	m[key].add(sample, t.size)
 }
@@ -137,13 +143,21 @@ func (d *DurationStats) observe(v time.Duration) {
 }
 
 type LocalTimingStats struct {
+	SLOMet, SLOViolated                                                       int
 	Response, Dispatch, Queue, Preparation, Execution, RetryBackoff, Overhead DurationStats
 	ResponseQuantiles                                                         struct{ P50, P90, P95, P99 time.Duration }
 }
 
-func summarize(samples []LocalTiming) (v LocalTimingStats) {
+func summarize(samples []localSample) (v LocalTimingStats) {
 	responses := make([]time.Duration, len(samples))
 	for i, x := range samples {
+		if x.hasSLO {
+			if x.met {
+				v.SLOMet++
+			} else {
+				v.SLOViolated++
+			}
+		}
 		responses[i] = x.Response
 		v.Response.observe(x.Response)
 		v.Dispatch.observe(x.Dispatch)
@@ -164,7 +178,7 @@ func summarize(samples []LocalTiming) (v LocalTimingStats) {
 // Copy samples under the lock so aggregation and sorting never block writers.
 func (s *Store) LocalTimings() map[TimingKey]LocalTimingStats {
 	t := &s.timing
-	samples := make(map[TimingKey][]LocalTiming)
+	samples := make(map[TimingKey][]localSample)
 	t.mu.Lock()
 	for _, f := range t.functions {
 		for k, w := range f.local {
@@ -199,3 +213,4 @@ func (s *Store) ForwardingTimings() map[ForwardingKey]DurationStats {
 	}
 	return result
 }
+func (s *Store) WindowSize() int { return s.timing.size }

@@ -8,6 +8,7 @@ import (
 
 // Store collects process-wide events. Create an isolated instance with NewStore.
 type Store struct {
+	history                                     invocationHistory
 	timing                                      timingStore
 	series                                      *series
 	details                                     atomic.Bool
@@ -17,8 +18,8 @@ type Store struct {
 	invocationsFail                             atomic.Int64
 	warmStarts                                  atomic.Int64
 	coldStarts                                  atomic.Int64
-	drops                                       atomic.Int64
-	offloads                                    atomic.Int64
+	scheduler                                   schedulerCounters
+	sloMet, sloViolated                         atomic.Int64
 }
 
 var Default = NewStore()
@@ -74,16 +75,6 @@ func (s *Store) recordInvocation(warm bool, succeeded bool) {
 	}
 }
 
-// RecordDrop increments the dropped invocation counter.
-func (s *Store) RecordDrop() {
-	s.drops.Add(1)
-}
-
-// RecordOffload increments the offloaded invocation counter.
-func (s *Store) RecordOffload() {
-	s.offloads.Add(1)
-}
-
 // PoolSummary holds live busy/warm container counts for a single function pool.
 type PoolSummary struct {
 	Function   string
@@ -96,12 +87,8 @@ type Admission struct {
 	InFlight                                    int64
 }
 
-type Scheduling struct {
-	SyncSubmissions, AsyncSubmissions int64
-	Drops, Offloads                   int64
-}
-
 type Executions struct {
+	SLOMet, SLOViolated            int64
 	InvocationsOK, InvocationsFail int64
 	WarmStarts, ColdStarts         int64
 }
@@ -137,15 +124,9 @@ func (s *Store) Admission(draining bool, active int64) Admission {
 	}
 }
 
-func (s *Store) Scheduling() Scheduling {
-	return Scheduling{
-		SyncSubmissions: s.syncSubmissions.Load(), AsyncSubmissions: s.asyncSubmissions.Load(),
-		Drops: s.drops.Load(), Offloads: s.offloads.Load(),
-	}
-}
-
 func (s *Store) Executions() Executions {
 	return Executions{
+		SLOMet: s.sloMet.Load(), SLOViolated: s.sloViolated.Load(),
 		InvocationsOK: s.invocationsOK.Load(), InvocationsFail: s.invocationsFail.Load(),
 		WarmStarts: s.warmStarts.Load(), ColdStarts: s.coldStarts.Load(),
 	}

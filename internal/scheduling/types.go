@@ -28,6 +28,7 @@ type completionNotification struct {
 // Node (offloading).
 type schedDecision struct {
 	action     action
+	reason     worker.DropReason
 	cont       *container.Container
 	remoteHost string
 	useWarm    bool

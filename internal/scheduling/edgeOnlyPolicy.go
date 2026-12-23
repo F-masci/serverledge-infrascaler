@@ -7,6 +7,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // EdgePolicy supports only Edge-Edge offloading. Always does offloading to an edge node if enabled. When offloading is not enabled executes the request locally.
@@ -42,7 +43,7 @@ func (p *EdgePolicy) OnArrival(r *scheduledRequest) {
 		tryLocalExecution(r)
 		return
 	}
-	dropRequest(r) // r.CanDoOffloading == true, NoSuitableNode == true && fallBackLocally == false leads here, so we drop
+	dropRequest(r, worker.NoOffloadTarget) // r.CanDoOffloading == true, NoSuitableNode == true && fallBackLocally == false leads here, so we drop
 	// the request in that case
 }
 
@@ -50,7 +51,7 @@ func tryLocalExecution(r *scheduledRequest) {
 	if !r.Fun.SupportsArch(node.LocalNode.Arch) {
 		// If the current node architecture is not supported by the function's runtime, we can only drop it, since
 		// offloading was already tried unsuccessfully, or it was disabled for this request.
-		dropRequest(r)
+		dropRequest(r, worker.UnsupportedArchitecture)
 		return
 
 	}
@@ -60,5 +61,12 @@ func tryLocalExecution(r *scheduledRequest) {
 		execLocally(r, containerID, warm)
 		return
 	}
-	dropRequest(r)
+	dropRequest(r, acquisitionFailure(err))
+}
+
+func acquisitionFailure(err error) worker.DropReason {
+	if errors.Is(err, node.OutOfResourcesErr) {
+		return worker.InsufficientResources
+	}
+	return worker.ContainerError
 }

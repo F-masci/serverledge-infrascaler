@@ -8,6 +8,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // DefaultLocalPolicy can be used on single node deployments. Directly executes the function locally, or drops the request if there aren't enough resources.
@@ -57,7 +58,7 @@ func (p *DefaultLocalPolicy) OnCompletion(_ *function.Function, _ *function.Exec
 				node.NewContainerWithAcquiredResourcesAsync(req.Fun, func(c *container.Container) {
 					execLocally(req, c, false)
 				}, func(e error) {
-					dropRequest(req)
+					dropRequest(req, worker.ContainerError)
 				})
 			} else {
 				tryDequeueing = false
@@ -68,7 +69,7 @@ func (p *DefaultLocalPolicy) OnCompletion(_ *function.Function, _ *function.Exec
 			// other error
 			log.Printf("%v", err)
 			p.queue.dequeue()
-			dropRequest(req)
+			dropRequest(req, worker.ContainerError)
 		}
 	}
 
@@ -81,7 +82,7 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 		log.Printf("Dropping: %s supports %v, we are on %v", r.Fun.Name, r.Fun.SupportedArchs, node.LocalNode.Arch)
 		// If the current node architecture is not supported by the function's runtime, we can only drop it, since in
 		// this policy there is no offloading.
-		dropRequest(r)
+		dropRequest(r, worker.UnsupportedArchitecture)
 		return
 
 	}
@@ -96,7 +97,7 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 		// pass
 	} else {
 		// other error
-		dropRequest(r)
+		dropRequest(r, worker.ContainerError)
 		return
 	}
 
@@ -108,7 +109,9 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 			log.Printf("[%s] Added to queue (length=%d)\n", r, p.queue.len())
 			return
 		}
+		dropRequest(r, worker.QueueFull)
+		return
 	}
 
-	dropRequest(r)
+	dropRequest(r, worker.InsufficientResources)
 }

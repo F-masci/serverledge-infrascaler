@@ -166,7 +166,7 @@ func renderPanel(b *strings.Builder, title, rightMeta string, lines []string, wi
 		reset = uiReset
 	}
 
-	titleText := " " + title + " "
+	titleText := " " + truncateANSI(title, inner-5) + " "
 	metaText := ""
 	if rightMeta != "" {
 		metaText = " " + rightMeta + " "
