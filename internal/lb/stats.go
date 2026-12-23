@@ -33,37 +33,16 @@ type RingSummary struct {
 
 // RuntimeStats is a point-in-time snapshot of the Load Balancer's routing state and traffic counters.
 type RuntimeStats struct {
-	TotalNodes        int
-	TotalInFlight     int64
-	InvokeRequests    int64
-	NonInvokeRequests int64
-	CompletedRequests int64
-	ColdStarts        int64
-	Rejections        int64
-	Fallbacks         int64
-	WakeTriggered     int64
-	WakeTimeouts      int64
-	TargetsAdded      int64
-	TargetsRemoved    int64
-	Rings             []RingSummary
+	TotalNodes int
+	lbstats.Traffic
+	Rings []RingSummary
 }
 
 // Stats returns a thread-safe live snapshot of the Load Balancer's active rings and counters.
 func Stats() RuntimeStats {
 	tel := lbstats.RingTelemetry.SnapshotAll(false)
 
-	stats := RuntimeStats{
-		InvokeRequests:    lbstats.Counters.InvokeRequests.Load(),
-		NonInvokeRequests: lbstats.Counters.NonInvokeRequests.Load(),
-		CompletedRequests: lbstats.Counters.CompletedRequests.Load(),
-		ColdStarts:        lbstats.Counters.ColdStarts.Load(),
-		Rejections:        lbstats.Counters.Rejections.Load(),
-		Fallbacks:         lbstats.Counters.Fallbacks.Load(),
-		WakeTriggered:     lbstats.Counters.WakeTriggered.Load(),
-		WakeTimeouts:      lbstats.Counters.WakeTimeouts.Load(),
-		TargetsAdded:      lbstats.Counters.TargetsAdded.Load(),
-		TargetsRemoved:    lbstats.Counters.TargetsRemoved.Load(),
-	}
+	stats := RuntimeStats{Traffic: lbstats.Counters.Snapshot()}
 
 	activeBalancerMu.RLock()
 	b := activeBalancer
@@ -87,7 +66,7 @@ func Stats() RuntimeStats {
 		rs.Arrivals = snap.RecentArrivals
 		rs.Rejections = snap.IntervalRejections
 		rs.ColdRate = snap.IntervalColdStartRate
-		stats.TotalInFlight += snap.BacklogCount
+
 	}
 
 	names := make([]string, 0, len(ringMap))

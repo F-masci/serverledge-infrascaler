@@ -27,7 +27,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	balancer, isAware := routing.New(targets)
 	setActiveBalancer(balancer)
 	// Mount LB administrative telemetry routes before starting the proxy middleware.
-	lbapi.RegisterRoutes(e)
+	lbapi.RegisterRoutes(e, balancer, region, isAware)
 	proxy.Register(e, balancer, isAware, lbapi.IsLocalRoute)
 
 	watchCtx, cancelWatch := context.WithCancel(context.Background())

@@ -43,6 +43,7 @@ var lbTestMode = flag.String("lb-test-mode", "RoundRobin", "LB test selection: R
 var profileCases = map[string][]string{
 	"edge": {"TestEdgeOnlyLocalRejectionsComplete"},
 	"lb": {
+		"TestLBMonitoring",
 		"TestTargetRefreshPollsOnceAndReplacesChangedMetadata",
 		"TestGeneralLoadBalancerDynamicRings",
 		"TestGeneralLoadBalancerAddRemove",

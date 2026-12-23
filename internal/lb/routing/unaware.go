@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"strings"
 	"sync"
 
 	"github.com/labstack/echo/v4"
@@ -58,8 +57,7 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if !isInvoke(c) {
-		lbstats.Counters.NonInvokeRequests.Add(1)
+	if !proxy.IsInvoke(c.Request()) {
 		// fallback to round-robin
 		if b.hashRing.Size() == 0 {
 			proxy.SetNoTargets(c)
@@ -71,11 +69,10 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		return candidate
 	}
 
-	lbstats.Counters.InvokeRequests.Add(1)
 	funcName := extractFunctionName(c)        // get function's name from request's URL
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.UnknownFunction.Add(1)
 		logging.L().Warn("dropping request for unknown function", "function", funcName)
 		return nil
 	}
@@ -88,15 +85,11 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	if candidate != nil {
 		// Remove the memory that this function will use (this will then be updated again once the function is executed)
 		topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, -fun.CPUDemand)
-		if tag := topology.GetTargetMachineTag(candidate); tag != "" {
-			c.Set(proxy.TelemetryHandleKey, lbstats.RingTelemetry.StartRequest(tag))
-		}
+		proxy.Forward(c, topology.GetTargetMachineTag(candidate))
+	} else {
+		lbstats.Counters.NoCandidate.Add(1)
 	}
 	return candidate
-}
-
-func isInvoke(c echo.Context) bool {
-	return strings.HasPrefix(c.Path(), "/invoke/")
 }
 
 // AddTarget Echo requires this method for dynamic load-balancing. It simply inserts a new node in the respective ring.

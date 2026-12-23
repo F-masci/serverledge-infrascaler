@@ -140,8 +140,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if !isInvoke(c) {
-		lbstats.Counters.NonInvokeRequests.Add(1)
+	if !proxy.IsInvoke(c.Request()) {
 		logging.L().Debug("routing non-invoke request", "path", c.Path())
 
 		// Fallback to Round Robin.
@@ -172,11 +171,10 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		return candidate
 	}
 
-	lbstats.Counters.InvokeRequests.Add(1)
 	funcName := extractFunctionName(c)        // get function's name from request's URL
 	fun, ok := function.GetFunction(funcName) // we use this to leverage cache before asking etcd
 	if !ok {
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.UnknownFunction.Add(1)
 		logging.L().Warn("dropping request for unknown function", "function", funcName)
 		return nil
 	}
@@ -197,7 +195,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// compute the set of tags that are compatible with the function.
 	compatibleTags := b.compatibleTagsForFunction(fun)
 	if len(compatibleTags) == 0 {
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.NoCompatibleRing.Add(1)
 		logging.L().Warn("no compatible machine tag available", "function", funcName)
 		proxy.SetHardwareNotSupported(c, funcName)
 		return nil
@@ -205,7 +203,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 
 	targetTag := b.selector().Select(funcName, b.mode, compatibleTags, ctx)
 	if targetTag == "" {
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.SelectionFailure.Add(1)
 		logging.L().Warn("unable to select compatible tag", "function", funcName)
 		proxy.SetHardwareNotSupported(c, funcName)
 		return nil
@@ -218,7 +216,9 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	if isEmptyRing && b.wakeHolder.IsWakeable(targetTag) {
 		holdStart := time.Now()
 		b.mu.Unlock()
+		lbstats.Counters.WaitingWake.Add(1)
 		woken := b.wakeHolder.HoldAndWake(c.Request().Context(), targetTag)
+		lbstats.Counters.WaitingWake.Add(-1)
 		b.mu.Lock()
 		holdWaitS := time.Since(holdStart).Seconds()
 
@@ -234,9 +234,10 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 			}
 
 			lbstats.RingTelemetry.RecordRejection(targetTag)
-			lbstats.Counters.Rejections.Add(1)
-			lbstats.Counters.WakeTimeouts.Add(1)
-			logging.L().Warn("wake-on-demand hold timeout", "function", funcName, "ring", targetTag)
+			if c.Request().Context().Err() == nil {
+				lbstats.Counters.WakeTimeouts.Add(1)
+				logging.L().Warn("wake-on-demand hold timeout", "function", funcName, "ring", targetTag)
+			}
 			proxy.SetHardwareNotSupported(c, funcName)
 			return nil
 		}
@@ -280,7 +281,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		}
 
 		lbstats.RingTelemetry.RecordRejection(targetTag)
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.NoCandidate.Add(1)
 		logging.L().Warn("no candidate available after fallback", "function", funcName, "selected_arm", targetTag)
 		proxy.SetHardwareNotSupported(c, funcName)
 		return nil
@@ -294,7 +295,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 			lbstats.RingTelemetry.RecordMABSelection(targetTag, "")
 		}
 
-		lbstats.Counters.Rejections.Add(1)
+		lbstats.Counters.SelectionFailure.Add(1)
 		logging.L().Warn("candidate missing machine_tag", "candidate", candidate.Name, "function", funcName)
 		proxy.SetHardwareNotSupported(c, funcName)
 
@@ -327,6 +328,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 				nil,
 			)
 
+			lbstats.Counters.SelectionFailure.Add(1)
 			logging.L().Warn("MAB decision record missing",
 				"req_id", reqID,
 				"function", funcName,
@@ -343,7 +345,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// reports its real free memory through response headers.
 	topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, 0)
 
-	c.Set(proxy.TelemetryHandleKey, lbstats.RingTelemetry.StartRequest(candidateTag))
+	proxy.Forward(c, candidateTag)
 
 	logging.L().Debug("selected target",
 		"function", funcName,

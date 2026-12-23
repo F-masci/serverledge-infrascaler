@@ -33,6 +33,7 @@ func extractFunctionName(c echo.Context) string {
 type Balancer interface {
 	middleware.ProxyBalancer
 	Rings() []RingInfo
+	Mode() (string, bool)
 }
 
 type RingInfo struct {
@@ -63,4 +64,13 @@ func (b *ArchitectureUnawareBalancer) Rings() []RingInfo {
 		size = b.hashRing.Size()
 	}
 	return []RingInfo{{ID: "all", Nodes: size}}
+}
+
+// Mode reports the effective policy and whether any ring can be woken.
+func (b *ArchitectureAwareBalancer) Mode() (string, bool) {
+	return b.mode, b.wakeHolder.Enabled()
+}
+
+func (b *ArchitectureUnawareBalancer) Mode() (string, bool) {
+	return "ConsistentHash", false
 }

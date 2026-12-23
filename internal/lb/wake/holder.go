@@ -207,3 +207,13 @@ func (h *Holder) NotifyReady(ringID string) {
 	entry.readyCh = make(chan struct{})
 	entry.waking = false
 }
+
+// Enabled includes registered rings that have never had a running worker.
+func (h *Holder) Enabled() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.rings) > 0
+}

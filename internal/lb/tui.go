@@ -59,8 +59,8 @@ func lbDashboardSections() []ui.Section {
 	s := Stats()
 
 	coldPct := 0.0
-	if s.CompletedRequests > 0 {
-		coldPct = (float64(s.ColdStarts) / float64(s.CompletedRequests)) * 100.0
+	if feedback := s.WarmStarts + s.ColdStarts; feedback > 0 {
+		coldPct = (float64(s.ColdStarts) / float64(feedback)) * 100.0
 	}
 
 	ringLines := make([]string, 0, len(s.Rings))
@@ -88,10 +88,10 @@ func lbDashboardSections() []ui.Section {
 		Title: "Routing & Traffic",
 		Items: []ui.KV{
 			{Key: "Topology", Value: ringsSummary},
-			{Key: "In-flight", Value: fmt.Sprintf("%d", s.TotalInFlight)},
+			{Key: "In-flight", Value: fmt.Sprintf("%d", s.InFlight)},
 			{Key: "Requests", Value: fmt.Sprintf("%d invoke · %d other", s.InvokeRequests, s.NonInvokeRequests)},
-			{Key: "Completed", Value: fmt.Sprintf("%d (cold %.1f%%)", s.CompletedRequests, coldPct)},
-			{Key: "Rejections", Value: fmt.Sprintf("%d · fallbacks %d", s.Rejections, s.Fallbacks)},
+			{Key: "Completed", Value: fmt.Sprintf("%d · cold %.1f%% of feedback", s.CompletedRequests, coldPct)},
+			{Key: "Rejections", Value: fmt.Sprintf("%d · fallbacks %d", s.LocalRejections()+s.WorkerRejections, s.Fallbacks)},
 			{Key: "Wake-on-demand", Value: fmt.Sprintf("%d triggered · %d timeouts", s.WakeTriggered, s.WakeTimeouts)},
 			{Key: "Membership", Value: fmt.Sprintf("+%d added · -%d removed", s.TargetsAdded, s.TargetsRemoved)},
 		},

@@ -9,7 +9,7 @@ import (
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 )
 
-const TelemetryHandleKey = "serverledge.telemetry_handle"
+const telemetryHandleKey = "serverledge.telemetry_handle"
 const proxyErrorStatusKey = "serverledge.proxy_error_status"
 const proxyErrorMessageKey = "serverledge.proxy_error_message"
 
@@ -46,18 +46,31 @@ func SetHardwareNotSupported(c echo.Context, functionName string) {
 // caught and converted into the appropriate HTTP response instead of propagating.
 func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) (err error) {
+		var request *invocation
+		if IsInvoke(c.Request()) {
+			request = &invocation{}
+			c.Set(telemetryHandleKey, request)
+			lbstats.Counters.InvokeRequests.Add(1)
+			lbstats.Counters.Pending.Add(1)
+		} else {
+			lbstats.Counters.NonInvokeRequests.Add(1)
+		}
 		panicked := false
 
 		// Finalize per-ring request telemetry after panic recovery and proxy completion
 		// so in-flight counts never leak and rejection status codes are observed accurately.
 		defer func() {
-			if handle, ok := c.Get(TelemetryHandleKey).(lbstats.RingRequestHandle); ok {
+			if request == nil {
+				return
+			}
+			finishInvocation(c, request.forwarded, panicked, err)
+			if request.forwarded {
 				status := c.Response().Status
 				rejected := panicked || err != nil ||
 					status == http.StatusTooManyRequests ||
 					status == http.StatusServiceUnavailable ||
 					status >= http.StatusBadGateway
-				lbstats.RingTelemetry.FinishRequest(handle, rejected)
+				lbstats.RingTelemetry.FinishRequest(request.handle, rejected)
 			}
 		}()
 

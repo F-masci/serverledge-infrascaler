@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
 
+	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/lb/topology"
 	"github.com/serverledge-faas/serverledge/internal/logging"
@@ -84,9 +86,22 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 			}
 			isColdStart := warmStartStr != "true"
 			lbstats.RingTelemetry.RecordCompletion(machineTag, isColdStart, latencyCostS)
-			lbstats.Counters.CompletedRequests.Add(1)
-			if isColdStart {
+		}
+		// Synchronous responses carry worker feedback. Async acceptance is a
+		// separate 200 response with a ReqId, without an execution report.
+		if IsInvoke(res.Request) && res.StatusCode/100 == 2 {
+			switch warmStartStr {
+			case "true":
+				lbstats.Counters.WarmStarts.Add(1)
+			case "false":
 				lbstats.Counters.ColdStarts.Add(1)
+			default:
+				var ack function.AsyncResponse
+				if json.Unmarshal(bodyBytes, &ack) == nil && ack.ReqId != "" {
+					lbstats.Counters.AsyncAccepted.Add(1)
+				} else {
+					lbstats.Counters.UnknownSuccess.Add(1)
+				}
 			}
 		}
 
