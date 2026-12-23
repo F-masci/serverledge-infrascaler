@@ -59,8 +59,17 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 
 	r.IsWarmStart = isWarm
 
+	completedAt := time.Now()
+	r.timing.Response = completedAt.Sub(r.Arrival)
+	r.timing.Dispatch = r.dispatchedAt.Sub(r.Arrival) - r.timing.Queue
+	r.timing.Preparation = t0.Sub(r.dispatchedAt)
+	// The executor wall interval includes retry sleeps. Profiling around it
+	// contributes to the response but is outside the executor interval.
+	r.timing.RetryBackoff = invocationWait
+	r.timing.Execution = executionWallTime - invocationWait
+	r.timing.Overhead = completedAt.Sub(t0) - executionWallTime
 	r.Duration = executionWallTime.Seconds() - invocationWait.Seconds()
-	r.ResponseTime = time.Since(r.Arrival).Seconds()
+	r.ResponseTime = r.timing.Response.Seconds()
 
 	// Initializing containers may require invocation retries. InitTime is
 	// retained even when cold samples are excluded from warm clustering.

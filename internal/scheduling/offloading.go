@@ -16,6 +16,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // Offloading choice caching
@@ -102,6 +103,7 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 	}
 	now := time.Now()
 
+	worker.Default.RecordForwarding(worker.ForwardingKey{Function: r.Fun.Name}, now.Sub(sendingTime))
 	originalArrivalTime := r.Arrival
 	r.ExecutionReport = &response.ExecutionReport // switching execution report
 	r.ResponseTime = now.Sub(originalArrivalTime).Seconds()
@@ -121,6 +123,7 @@ func OffloadAsync(r *function.Request, serverUrl string) error {
 		log.Print(err)
 		return err
 	}
+	sendingTime := time.Now()
 	resp, err := offloadingClient.Post(serverUrl+"/invoke/"+r.Fun.Name, "application/json",
 		bytes.NewBuffer(invocationBody))
 
@@ -132,6 +135,7 @@ func OffloadAsync(r *function.Request, serverUrl string) error {
 		return fmt.Errorf("Remote returned: %v", resp.StatusCode)
 	}
 
-	// there is nothing to wait for
+	// This acknowledges submission only. Completion is observed on the remote worker.
+	worker.Default.RecordForwarding(worker.ForwardingKey{Function: r.Fun.Name, Async: true}, time.Since(sendingTime))
 	return nil
 }

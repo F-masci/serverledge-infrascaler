@@ -3,6 +3,7 @@ package test
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
@@ -67,5 +68,35 @@ func TestConcurrentWorkerStats(t *testing.T) {
 				t.Errorf("unexpected histogram: %v", f)
 			}
 		}
+	}
+}
+
+// Timing aggregates must remain separate even with the Prometheus exporter disabled.
+func TestWorkerTimingByFunction(t *testing.T) {
+	store := worker.NewStore()
+	sample := worker.Execution{Function: "resize", Success: true, Timing: worker.LocalTiming{Response: 10 * time.Millisecond, Queue: time.Millisecond, Dispatch: 2 * time.Millisecond, Preparation: time.Millisecond, Execution: 4 * time.Millisecond, RetryBackoff: time.Millisecond, Overhead: time.Millisecond}}
+	store.RecordExecution(sample)
+	store.RecordExecution(sample)
+	sample.Success = false
+	store.RecordExecution(sample)
+	sample.Success = true
+	sample.Warm = true
+	store.RecordExecution(sample)
+	sample.Async = true
+	store.RecordExecution(sample)
+	sample.Function = "hello"
+	store.RecordExecution(sample)
+	totals := store.LocalTimings()
+	cold := totals[worker.TimingKey{Function: "resize"}]
+	s := cold.Sum
+	if len(totals) != 4 || cold.Count != 2 || cold.Queued != 2 || s.Response != 20*time.Millisecond || s.Response != s.Queue+s.Dispatch+s.Preparation+s.Execution+s.RetryBackoff+s.Overhead {
+		t.Fatalf("unexpected local timings: %+v", totals)
+	}
+	key := worker.ForwardingKey{Function: "resize"}
+	store.RecordForwarding(key, time.Second)
+	store.RecordForwarding(worker.ForwardingKey{Function: "resize", Async: true}, time.Millisecond)
+	remote := store.ForwardingTimings()
+	if len(remote) != 2 || remote[key].RoundTrip != time.Second || remote[key].Count != 1 {
+		t.Fatalf("unexpected forwarding timings: %+v", remote)
 	}
 }

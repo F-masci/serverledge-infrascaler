@@ -117,10 +117,11 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 		err := Offload(req, decision.remoteHost)
 		return req.ExecutionReport, err
 	case EXEC_LOCAL:
+		req.dispatchedAt = time.Now()
 		err := Execute(decision.cont, req, decision.useWarm)
 		worker.Default.RecordExecution(worker.Execution{
 			Area: node.LocalNode.Area, Function: r.Fun.Name,
-			Warm: decision.useWarm, Success: err == nil,
+			Warm: decision.useWarm, Success: err == nil, Async: async, Timing: req.timing,
 			Duration: req.Duration, InitTime: req.InitTime, OutputBytes: len(req.Result),
 		})
 		return req.ExecutionReport, err

@@ -8,6 +8,7 @@ import (
 
 // Store collects process-wide events. Create an isolated instance with NewStore.
 type Store struct {
+	timing                                      timingStore
 	series                                      *series
 	details                                     atomic.Bool
 	httpReceived, httpAdmitted, drainRejections atomic.Int64

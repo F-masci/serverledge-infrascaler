@@ -66,15 +66,22 @@ func (s *Store) Collectors() []prometheus.Collector {
 // Execution describes a completed local attempt. Failed attempts count toward
 // runtime totals. Only successful executions contribute to function histograms.
 type Execution struct {
-	Area, Function     string
-	Warm, Success      bool
-	Duration, InitTime float64
-	OutputBytes        int
+	Area, Function       string
+	Warm, Success, Async bool
+	Timing               LocalTiming
+	Duration, InitTime   float64
+	OutputBytes          int
 }
 
 func (s *Store) RecordExecution(e Execution) {
 	s.recordInvocation(e.Warm, e.Success)
-	if !e.Success || !s.details.Load() {
+	if !e.Success {
+		return
+	}
+	if e.Timing.Response > 0 {
+		s.timing.recordLocal(TimingKey{Function: e.Function, Async: e.Async, Warm: e.Warm}, e.Timing)
+	}
+	if !s.details.Load() {
 		return
 	}
 	s.addCompletedInvocation(e.Area, e.Function, !e.Warm)

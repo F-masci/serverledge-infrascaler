@@ -56,6 +56,7 @@ func (q *circularFifoQueue) enqueue(v *scheduledRequest) bool {
 		return false
 	}
 
+	v.queuedAt = time.Now()
 	q.data[q.tail] = v
 	q.tail = (q.tail + 1) % q.capacity
 	q.size = q.size + 1
@@ -71,7 +72,10 @@ func (q *circularFifoQueue) dequeue() *scheduledRequest {
 	q.head = (q.head + 1) % q.capacity
 	q.size = q.size - 1
 
-	v.QueueingTime = time.Now().Sub(v.Arrival).Seconds()
+	now := time.Now()
+	v.timing.Queue = now.Sub(v.queuedAt)
+	// ExecutionReport measures from arrival, including the first scheduling attempt.
+	v.QueueingTime = now.Sub(v.Arrival).Seconds()
 
 	return v
 }
