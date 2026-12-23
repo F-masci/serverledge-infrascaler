@@ -1,4 +1,4 @@
-package api
+package monitoring
 
 import (
 	"net/http"
@@ -11,9 +11,10 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/lb/routing/policy"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
+	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
-const MonitoringPath = "/monitoring"
+const Path = "/monitoring"
 
 var (
 	startedAt  = time.Now().UTC()
@@ -21,7 +22,7 @@ var (
 )
 
 // The live view never reads or resets the IC's per-ring control windows.
-func monitoringHandler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
+func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		rings := b.Rings()
 		workers := 0
@@ -45,6 +46,11 @@ func monitoringHandler(b routing.Balancer, region string, aware bool) echo.Handl
 			"mab_enabled":        aware && mode == policy.MAB,
 			"wake_enabled":       wake,
 			"stats": echo.Map{
+				"timing": echo.Map{
+					"window_size": window.DefaultSize,
+					"sync":        timingStats(lbstats.SyncTimings.Snapshot()),
+					"async":       timingStats(lbstats.AsyncTimings.Snapshot()),
+				},
 				"topology": echo.Map{
 					"rings":                 len(rings),
 					"workers":               workers,

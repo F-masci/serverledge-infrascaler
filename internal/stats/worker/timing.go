@@ -1,8 +1,9 @@
 package worker
 
 import (
-	"slices"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
 // TimingKey separates scheduler entry points and local container reuse.
@@ -42,23 +43,6 @@ type ForwardingKey struct {
 	Async    bool
 }
 
-type window[T any] struct {
-	values []T
-	next   int
-}
-
-func (w *window[T]) add(value T, size int) {
-	if w.values == nil {
-		w.values = make([]T, 0, size)
-	}
-	if len(w.values) < size {
-		w.values = append(w.values, value)
-		return
-	}
-	w.values[w.next] = value
-	w.next = (w.next + 1) % size
-}
-
 // Parallel rings avoid padding each seven-duration sample to 64 bytes.
 type sloOutcome uint8
 
@@ -69,8 +53,8 @@ const (
 )
 
 type localWindow struct {
-	samples  window[LocalTiming]
-	outcomes window[sloOutcome]
+	samples  window.Ring[LocalTiming]
+	outcomes window.Ring[sloOutcome]
 }
 
 // RecordForwarding measures a successful outbound HTTP exchange at the sender.
@@ -80,45 +64,19 @@ func (s *Store) RecordForwarding(key ForwardingKey, elapsed time.Duration) {
 	defer t.mu.Unlock()
 	f := t.touch(key.Function)
 	if f.forwarded == nil {
-		f.forwarded = make(map[ForwardingKey]*window[time.Duration])
+		f.forwarded = make(map[ForwardingKey]*window.Ring[time.Duration])
 	}
 	m := f.forwarded
 	if m[key] == nil {
-		m[key] = new(window[time.Duration])
+		m[key] = new(window.Ring[time.Duration])
 	}
-	m[key].add(elapsed, t.size)
-}
-
-type DurationStats struct {
-	Count, PositiveCount int
-	Sum, Min, Max        time.Duration
-}
-
-func (d DurationStats) Mean() time.Duration {
-	if d.Count == 0 {
-		return 0
-	}
-	return d.Sum / time.Duration(d.Count)
-}
-
-func (d *DurationStats) observe(v time.Duration) {
-	if d.Count == 0 || v < d.Min {
-		d.Min = v
-	}
-	if d.Count == 0 || v > d.Max {
-		d.Max = v
-	}
-	d.Count++
-	if v > 0 {
-		d.PositiveCount++
-	}
-	d.Sum += v
+	m[key].Add(elapsed, t.size)
 }
 
 type LocalTimingStats struct {
 	SLOMet, SLOViolated                                                       int
-	Response, Dispatch, Queue, Preparation, Execution, RetryBackoff, Overhead DurationStats
-	ResponseQuantiles                                                         struct{ P50, P90, P95, P99 time.Duration }
+	Response, Dispatch, Queue, Preparation, Execution, RetryBackoff, Overhead window.DurationStats
+	ResponseQuantiles                                                         window.Quantiles
 }
 
 func summarize(samples []LocalTiming, outcomes []sloOutcome) (v LocalTimingStats) {
@@ -131,25 +89,21 @@ func summarize(samples []LocalTiming, outcomes []sloOutcome) (v LocalTimingStats
 			v.SLOViolated++
 		}
 		responses[i] = x.Response
-		v.Response.observe(x.Response)
-		v.Dispatch.observe(x.Dispatch)
-		v.Queue.observe(x.Queue)
-		v.Preparation.observe(x.Preparation)
-		v.Execution.observe(x.Execution)
-		v.RetryBackoff.observe(x.RetryBackoff)
-		v.Overhead.observe(x.Overhead)
+		v.Response.Observe(x.Response)
+		v.Dispatch.Observe(x.Dispatch)
+		v.Queue.Observe(x.Queue)
+		v.Preparation.Observe(x.Preparation)
+		v.Execution.Observe(x.Execution)
+		v.RetryBackoff.Observe(x.RetryBackoff)
+		v.Overhead.Observe(x.Overhead)
 	}
-	slices.Sort(responses)
-	// Nearest rank, using zero-based indices.
-	q := func(p int) time.Duration { return responses[(p*len(responses)-1)/100] }
-	r := &v.ResponseQuantiles
-	r.P50, r.P90, r.P95, r.P99 = q(50), q(90), q(95), q(99)
+	v.ResponseQuantiles = window.ResponseQuantiles(responses)
 	return
 }
 
-func durations(values []time.Duration) (v DurationStats) {
+func durations(values []time.Duration) (v window.DurationStats) {
 	for _, x := range values {
-		v.observe(x)
+		v.Observe(x)
 	}
 	return
 }

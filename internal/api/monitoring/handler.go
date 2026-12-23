@@ -1,0 +1,106 @@
+package monitoring
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/lithammer/shortuuid"
+	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
+)
+
+const Path = "/monitoring"
+
+var (
+	workerStartedAt  = time.Now().UTC()
+	workerInstanceID = shortuuid.New()
+)
+
+// Handler returns the current worker snapshot.
+func Handler(c echo.Context) error {
+	id := node.LocalNode
+	stats := buildStats(node.Stats())
+	now := time.Now().UTC()
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, Snapshot{
+		SchemaVersion: 1,
+		InstanceID:    workerInstanceID,
+		NodeID:        id.Key,
+		Area:          id.Area,
+		MachineTag:    id.MachineTag,
+		Architecture:  id.Arch,
+		StartedAt:     workerStartedAt,
+		SampledAt:     now,
+		UptimeSeconds: now.Sub(workerStartedAt).Seconds(),
+		Stats:         stats,
+	})
+}
+
+func buildStats(s worker.RuntimeStats) Stats {
+	usage := worker.Default.Usage()
+	pools := make([]Pool, len(s.Containers.Pools))
+	for i, p := range s.Containers.Pools {
+		pools[i] = Pool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
+		if usage != nil {
+			if m, ok := usage.Pools[p.Function]; ok {
+				memory := buildPoolMemory(m)
+				pools[i].Memory = &memory
+			}
+		}
+	}
+	registry := worker.Default.RegistrySnapshot()
+	v := Stats{
+		ResourceUsage: buildUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
+		LifecycleWindowSize: registry.LifecycleWindowSize,
+		Lifecycle:           buildContainers(registry.Containers),
+		Functions:           make([]Function, 0, len(registry.Functions)),
+		QueueLength:         s.Scheduling.QueueLength, QueueCapacity: s.Scheduling.QueueCapacity,
+		LocalDecisions: s.Scheduling.LocalDecisions, OffloadFailures: s.Scheduling.OffloadFailures,
+		DropReasons: map[string]int64{
+			"insufficient_resources":   s.Scheduling.DropReasons[worker.InsufficientResources],
+			"unsupported_architecture": s.Scheduling.DropReasons[worker.UnsupportedArchitecture],
+			"queue_full":               s.Scheduling.DropReasons[worker.QueueFull],
+			"container_error":          s.Scheduling.DropReasons[worker.ContainerError],
+			"no_offload_target":        s.Scheduling.DropReasons[worker.NoOffloadTarget],
+			"offloading_disabled":      s.Scheduling.DropReasons[worker.OffloadingDisabled],
+		},
+		SLOEvaluated: s.Executions.SLOMet + s.Executions.SLOViolated, SLOMet: s.Executions.SLOMet, SLOViolated: s.Executions.SLOViolated,
+		WindowSize:       registry.WindowSize,
+		HTTPReceived:     s.Admission.HTTPReceived,
+		HTTPAdmitted:     s.Admission.HTTPAdmitted,
+		DrainRejections:  s.Admission.DrainRejections,
+		Draining:         s.Admission.Draining,
+		InFlight:         s.Admission.InFlight,
+		UsedCPUs:         s.Resources.UsedCPUs,
+		TotalCPUs:        s.Resources.TotalCPUs,
+		BusyMemMB:        s.Resources.BusyMemMB,
+		WarmMemMB:        s.Resources.WarmMemMB,
+		TotalMemMB:       s.Resources.TotalMemMB,
+		BusyContainers:   s.Containers.BusyContainers,
+		WarmContainers:   s.Containers.WarmContainers,
+		SyncSubmissions:  s.Scheduling.SyncSubmissions,
+		AsyncSubmissions: s.Scheduling.AsyncSubmissions,
+		Drops:            s.Scheduling.Drops,
+		Offloads:         s.Scheduling.Offloads,
+		InvocationsOK:    s.Executions.InvocationsOK,
+		InvocationsFail:  s.Executions.InvocationsFail,
+		WarmStarts:       s.Executions.WarmStarts,
+		ColdStarts:       s.Executions.ColdStarts,
+		Pools:            pools,
+	}
+	for _, f := range registry.Functions {
+		w := f.Workload
+		v.Functions = append(v.Functions, Function{
+			Function: f.Name, Generation: f.Generation, Profile: buildProfile(f.Profile),
+			Workload: Workload{
+				Submissions: w.Submissions, Successes: w.Successes, Failures: w.Failures,
+				WarmStarts: w.WarmStarts, ColdStarts: w.ColdStarts, Drops: w.Drops,
+				Offloads: w.Offloads, OffloadFailures: w.OffloadFailures,
+			},
+			Containers: buildContainers(f.Containers),
+		})
+	}
+	v.setTimings(&registry)
+	return v
+}

@@ -4,6 +4,8 @@ package worker
 import (
 	"sort"
 	"sync/atomic"
+
+	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
 // Store collects process-wide events. Create an isolated instance with NewStore.
@@ -26,7 +28,7 @@ type Store struct {
 var Default = NewStore()
 
 const (
-	DefaultWindowSize   = 500
+	DefaultWindowSize   = window.DefaultSize
 	DefaultMaxFunctions = 64
 )
 

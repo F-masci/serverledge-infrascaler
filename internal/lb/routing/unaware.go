@@ -85,7 +85,7 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	if candidate != nil {
 		// Remove the memory that this function will use (this will then be updated again once the function is executed)
 		topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, -fun.CPUDemand)
-		proxy.Forward(c, topology.GetTargetMachineTag(candidate))
+		proxy.Forward(c, topology.GetTargetMachineTag(candidate), 0)
 	} else {
 		lbstats.Counters.NoCandidate.Add(1)
 	}

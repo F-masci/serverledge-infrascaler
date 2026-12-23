@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/serverledge-faas/serverledge/internal/api"
+	"github.com/serverledge-faas/serverledge/internal/api/monitoring"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
@@ -17,14 +17,14 @@ import (
 func TestWorkerMonitoring(t *testing.T) {
 	requirePlatformProfile(t, "default")
 	url := fmt.Sprintf("http://%s:%d", HOST, PORT)
-	read := func() api.WorkerSnapshot {
+	read := func() monitoring.Snapshot {
 		t.Helper()
 		res, err := http.Get(url + "/monitoring")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
-		var s api.WorkerSnapshot
+		var s monitoring.Snapshot
 		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal(res.Status)
 		}

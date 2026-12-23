@@ -41,7 +41,7 @@ func (s *Store) RecordCreation(name string, prewarm bool, started, ready time.Ti
 		} else {
 			c.ColdCreated++
 		}
-		c.creation.add(ready.Sub(started), n)
+		c.creation.Add(ready.Sub(started), n)
 	})
 	if !success {
 		return Lifecycle{}
@@ -67,7 +67,7 @@ func (s *Store) RecordReuse(name string, l *Lifecycle, now time.Time) {
 	if l.prewarmed && l.uses == 0 {
 		s.registry.updateContainers(name, func(c *containerSeries, n int) {
 			c.PrewarmUsed++
-			c.firstUse.add(now.Sub(l.created), n)
+			c.firstUse.Add(now.Sub(l.created), n)
 		})
 	}
 	l.uses++
@@ -109,12 +109,12 @@ func (s *Store) RecordRemoval(name string, l Lifecycle, reason RemovalReason, at
 				c.PrewarmUsedDestroyed++
 			}
 		}
-		c.closed.add(closedSample{at.Sub(l.created), l.idle + finalIdle, l.uses}, n)
+		c.closed.Add(closedSample{at.Sub(l.created), l.idle + finalIdle, l.uses}, n)
 		if reason == MemoryPressure {
 			if l.uses == 0 {
 				c.EvictedUnused++
 			}
-			c.evictions.add(evictionSample{finalIdle, l.uses}, n)
+			c.evictions.Add(evictionSample{finalIdle, l.uses}, n)
 		}
 	})
 }

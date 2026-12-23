@@ -213,6 +213,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// and is wakeable, hold the request and trigger wake-on-demand on that specific ring.
 	ring := b.rings[targetTag]
 	isEmptyRing := ring == nil || ring.Size() == 0
+	var wakeWait time.Duration
 	if isEmptyRing && b.wakeHolder.IsWakeable(targetTag) {
 		holdStart := time.Now()
 		b.mu.Unlock()
@@ -220,7 +221,8 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		woken := b.wakeHolder.HoldAndWake(c.Request().Context(), targetTag)
 		lbstats.Counters.WaitingWake.Add(-1)
 		b.mu.Lock()
-		holdWaitS := time.Since(holdStart).Seconds()
+		wakeWait = time.Since(holdStart)
+		holdWaitS := wakeWait.Seconds()
 
 		if !woken {
 			// The hold timeout expired or the context was canceled before a node became ready.
@@ -345,7 +347,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// reports its real free memory through response headers.
 	topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, 0)
 
-	proxy.Forward(c, candidateTag)
+	proxy.Forward(c, candidateTag, wakeWait)
 
 	logging.L().Debug("selected target",
 		"function", funcName,

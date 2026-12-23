@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -12,6 +13,9 @@ import (
 )
 
 type invocation struct {
+	started   time.Time
+	timing    lbstats.Timing
+	window    *lbstats.TimingWindow
 	handle    lbstats.RingRequestHandle
 	forwarded bool
 }
@@ -22,11 +26,13 @@ func IsInvoke(req *http.Request) bool {
 
 // Forward marks the handoff to Echo, including attempts that fail before
 // receiving a worker response. A missing tag must not hide a global attempt.
-func Forward(c echo.Context, tag string) {
-	request, ok := c.Get(telemetryHandleKey).(*invocation)
+func Forward(c echo.Context, tag string, wakeWait time.Duration) {
+	request, ok := c.Request().Context().Value(invocationKey{}).(*invocation)
 	if !ok {
 		return
 	} // Standalone routing decisions have no proxy completion.
+	request.timing.WakeWait = wakeWait
+	request.timing.Routing = time.Since(request.started) - wakeWait
 	request.handle = lbstats.RingTelemetry.StartRequest(tag)
 	request.forwarded = true
 	lbstats.Counters.Forwarded.Add(1)

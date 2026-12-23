@@ -11,6 +11,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"github.com/serverledge-faas/serverledge/internal/api/monitoring"
 	"github.com/serverledge-faas/serverledge/internal/cache"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/logging"
@@ -28,7 +29,7 @@ func StartAPIServer(e *echo.Echo) {
 	e.GET("/function", GetFunctions)
 	e.GET("/poll/:reqId", PollAsyncResult)
 	e.GET("/status", GetServerStatus)
-	e.GET("/monitoring", GetMonitoring)
+	e.GET(monitoring.Path, monitoring.Handler)
 	e.POST("/drain", DrainNode)
 	e.GET("/drain", GetDrainStatus)
 	e.POST("/resume", ResumeNode)

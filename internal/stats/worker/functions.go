@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
 // A generation starts when a name enters the registry, including after eviction.
@@ -19,7 +21,7 @@ type functionEntry struct {
 	workload   Workload
 	containers containerSeries
 	local      map[TimingKey]*localWindow
-	forwarded  map[ForwardingKey]*window[time.Duration]
+	forwarded  map[ForwardingKey]*window.Ring[time.Duration]
 }
 
 type functionRegistry struct {
@@ -75,8 +77,8 @@ func (t *functionRegistry) recordExecution(e Execution, outcome sloOutcome) {
 		w = &localWindow{}
 		f.local[key] = w
 	}
-	w.samples.add(e.Timing, t.size)
-	w.outcomes.add(outcome, t.size)
+	w.samples.Add(e.Timing, t.size)
+	w.outcomes.Add(outcome, t.size)
 }
 
 type FunctionStats struct {
@@ -91,7 +93,7 @@ type RegistrySnapshot struct {
 	Functions                                          []FunctionStats
 	Containers                                         ContainerStats
 	Local                                              map[TimingKey]LocalTimingStats
-	Forwarded                                          map[ForwardingKey]DurationStats
+	Forwarded                                          map[ForwardingKey]window.DurationStats
 	WindowSize, LifecycleWindowSize, ProfileWindowSize int
 }
 
@@ -114,7 +116,7 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		Containers:          global.stats(),
 		Functions:           make([]FunctionStats, 0, len(names)),
 		Local:               make(map[TimingKey]LocalTimingStats),
-		Forwarded:           make(map[ForwardingKey]DurationStats),
+		Forwarded:           make(map[ForwardingKey]window.DurationStats),
 	}
 	for _, name := range names {
 		t.mu.Lock()
@@ -126,7 +128,7 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		v := FunctionStats{Name: name, Generation: f.generation, Workload: f.workload}
 		life := f.containers.clone()
 		profile := f.profile
-		profile.samples.values = slices.Clone(profile.samples.values)
+		profile.samples = profile.samples.Clone()
 		var locals [4]struct {
 			key      TimingKey
 			samples  []LocalTiming
@@ -139,14 +141,14 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		i := 0
 		for k, w := range f.local {
 			locals[i].key = k
-			locals[i].samples = slices.Clone(w.samples.values)
-			locals[i].outcomes = slices.Clone(w.outcomes.values)
+			locals[i].samples = slices.Clone(w.samples.Values())
+			locals[i].outcomes = slices.Clone(w.outcomes.Values())
 			i++
 		}
 		i = 0
 		for k, w := range f.forwarded {
 			remote[i].key = k
-			remote[i].samples = slices.Clone(w.values)
+			remote[i].samples = slices.Clone(w.Values())
 			i++
 		}
 		t.mu.Unlock()

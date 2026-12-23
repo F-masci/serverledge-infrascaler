@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -34,6 +35,7 @@ func TestLBMonitoring(t *testing.T) {
 		default:
 			w.Header().Set("Serverledge-Node-Tag", "live")
 			w.Header().Set("Serverledge-Warm-Start", "false")
+			w.Header().Set("Serverledge-Response-Time-S", "0.00001")
 			io.WriteString(w, "{}")
 		}
 	}))
@@ -59,7 +61,11 @@ func TestLBMonitoring(t *testing.T) {
 	before := lbstats.Counters.Snapshot()
 	initial := lbstats.RingTelemetry.SnapshotRing("live", false)
 	path := "/invoke/" + fun.Name
-	request("POST", path, 200)
+	syncBefore := lbstats.SyncTimings.Snapshot()
+	asyncBefore := lbstats.AsyncTimings.Snapshot()
+	if r := request("POST", path, 200); r.Header().Get("Serverledge-Response-Time-S") != "" {
+		t.Fatal("worker timing header leaked")
+	}
 	request("POST", path+"?async", 200)
 	request("POST", path+"?reject", 429)
 	request("POST", path+"?error", 503)
@@ -70,6 +76,18 @@ func TestLBMonitoring(t *testing.T) {
 		var data struct {
 			Version int `json:"schema_version"`
 			Stats   struct {
+				Timing struct {
+					Sync, Async struct {
+						Response, Routing, Proxy struct {
+							Count int
+							Sum   float64 `json:"sum_seconds"`
+						}
+						Worker struct {
+							Count int
+							Sum   float64 `json:"sum_seconds"`
+						} `json:"worker_response"`
+					}
+				} `json:"timing"`
 				Traffic    map[string]any   `json:"traffic"`
 				Errors     map[string]int64 `json:"errors"`
 				Rejections map[string]int64 `json:"rejections"`
@@ -80,6 +98,12 @@ func TestLBMonitoring(t *testing.T) {
 		}
 		if data.Version != 1 || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("invalid monitoring contract")
+		}
+		sync, async := data.Stats.Timing.Sync, data.Stats.Timing.Async
+		if sync.Response.Count != syncBefore.Response.Count+1 || async.Response.Count != asyncBefore.Response.Count+1 ||
+			!almostEqual(sync.Response.Sum, sync.Routing.Sum+sync.Proxy.Sum, 1e-9) ||
+			!almostEqual(sync.Worker.Sum, syncBefore.WorkerResponse.Sum.Seconds()+0.00001, 1e-9) || async.Worker.Count != 0 {
+			t.Fatalf("unexpected timing windows: %+v", data.Stats.Timing)
 		}
 		expected := map[string]int64{
 			"received_total":       before.InvokeRequests + 5,
@@ -116,5 +140,22 @@ func TestLBMonitoring(t *testing.T) {
 	after := lbstats.Counters.Snapshot()
 	if after.NoCompatibleRing != before.NoCompatibleRing+1 || after.WorkerRejections != before.WorkerRejections+1 || after.Forwarded != before.Forwarded+5 || after.HTTP[4] != before.HTTP[4]+2 || after.HTTP[5] != before.HTTP[5]+2 || after.ConnectionFailures != before.ConnectionFailures+1 {
 		t.Fatalf("unexpected terminal outcomes: %+v", after)
+	}
+}
+
+func TestLBTimingWindow(t *testing.T) {
+	var w lbstats.TimingWindow
+	w.Record(lbstats.Timing{Response: time.Hour, WorkerResponse: time.Hour})
+	for i := 1; i <= 500; i++ {
+		sample := lbstats.Timing{Response: time.Duration(i) * time.Millisecond, Routing: time.Millisecond}
+		if i == 500 {
+			sample.WakeWait = 100 * time.Millisecond
+		}
+		w.Record(sample)
+	}
+	s := w.Snapshot()
+	if s.Response.Count != 500 || s.Response.Max != 500*time.Millisecond || s.ResponseQuantiles.P95 != 475*time.Millisecond ||
+		s.WakeWait.Count != 1 || s.WorkerResponse.Count != 0 || s.Proxy.Sum+s.Routing.Sum+s.WakeWait.Sum != s.Response.Sum {
+		t.Fatalf("invalid sliding window: %+v", s)
 	}
 }

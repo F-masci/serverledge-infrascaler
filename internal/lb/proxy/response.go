@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
@@ -89,15 +90,22 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 		}
 		// Synchronous responses carry worker feedback. Async acceptance is a
 		// separate 200 response with a ReqId, without an execution report.
-		if IsInvoke(res.Request) && res.StatusCode/100 == 2 {
+		if request, ok := res.Request.Context().Value(invocationKey{}).(*invocation); ok && res.StatusCode/100 == 2 {
 			switch warmStartStr {
-			case "true":
-				lbstats.Counters.WarmStarts.Add(1)
-			case "false":
-				lbstats.Counters.ColdStarts.Add(1)
+			case "true", "false":
+				if warmStartStr == "true" {
+					lbstats.Counters.WarmStarts.Add(1)
+				} else {
+					lbstats.Counters.ColdStarts.Add(1)
+				}
+				request.window = &lbstats.SyncTimings
+				if seconds, err := strconv.ParseFloat(res.Header.Get("Serverledge-Response-Time-S"), 64); err == nil && seconds > 0 && seconds < float64(1<<63)/float64(time.Second) {
+					request.timing.WorkerResponse = time.Duration(seconds * float64(time.Second))
+				}
 			default:
 				var ack function.AsyncResponse
 				if json.Unmarshal(bodyBytes, &ack) == nil && ack.ReqId != "" {
+					request.window = &lbstats.AsyncTimings
 					lbstats.Counters.AsyncAccepted.Add(1)
 				} else {
 					lbstats.Counters.UnknownSuccess.Add(1)
@@ -125,6 +133,7 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 		res.Header.Del("Serverledge-Free-CPU")
 		res.Header.Del("Serverledge-MAB-Request-ID")
 		res.Header.Del("Serverledge-Node-Tag")
+		res.Header.Del("Serverledge-Response-Time-S")
 		res.Header.Del("Serverledge-Warm-Start")
 		res.Header.Del("Serverledge-Latency-Cost-S")
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -159,6 +160,10 @@ func InvokeFunction(c echo.Context) error {
 		}
 		if latencyCostS < 0 {
 			latencyCostS = 0
+		}
+		// Let the LB read the worker time without decoding the execution payload again.
+		if c.Request().Header.Get("Serverledge-MAB-Request-ID") != "" {
+			c.Response().Header().Set("Serverledge-Response-Time-S", strconv.FormatFloat(executionReport.ResponseTime, 'g', -1, 64))
 		}
 		c.Response().Header().Set("Serverledge-Warm-Start", fmt.Sprintf("%t", executionReport.IsWarmStart))
 		c.Response().Header().Set("Serverledge-Latency-Cost-S", fmt.Sprintf("%f", latencyCostS))

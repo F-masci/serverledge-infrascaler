@@ -1,15 +1,18 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 )
 
-const telemetryHandleKey = "serverledge.telemetry_handle"
+type invocationKey struct{}
+
 const proxyErrorStatusKey = "serverledge.proxy_error_status"
 const proxyErrorMessageKey = "serverledge.proxy_error_message"
 
@@ -48,8 +51,10 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) (err error) {
 		var request *invocation
 		if IsInvoke(c.Request()) {
-			request = &invocation{}
-			c.Set(telemetryHandleKey, request)
+			request = &invocation{started: time.Now()}
+			// The reverse proxy propagates this context to ModifyResponse.
+			req := c.Request()
+			c.SetRequest(req.WithContext(context.WithValue(req.Context(), invocationKey{}, request)))
 			lbstats.Counters.InvokeRequests.Add(1)
 			lbstats.Counters.Pending.Add(1)
 		} else {
@@ -62,6 +67,10 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 		defer func() {
 			if request == nil {
 				return
+			}
+			if request.window != nil && !panicked && err == nil && c.Request().Context().Err() == nil {
+				request.timing.Response = time.Since(request.started)
+				request.window.Record(request.timing)
 			}
 			finishInvocation(c, request.forwarded, panicked, err)
 			if request.forwarded {

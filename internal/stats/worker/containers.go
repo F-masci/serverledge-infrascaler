@@ -1,8 +1,9 @@
 package worker
 
 import (
-	"slices"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
 type ContainerCounters struct {
@@ -24,9 +25,9 @@ type evictionSample struct {
 
 type containerSeries struct {
 	ContainerCounters
-	creation, firstUse window[time.Duration]
-	closed             window[closedSample]
-	evictions          window[evictionSample]
+	creation, firstUse window.Ring[time.Duration]
+	closed             window.Ring[closedSample]
+	evictions          window.Ring[evictionSample]
 }
 
 func (t *functionRegistry) updateContainers(name string, record func(*containerSeries, int)) {
@@ -37,10 +38,10 @@ func (t *functionRegistry) updateContainers(name string, record func(*containerS
 }
 
 func (c containerSeries) clone() containerSeries {
-	c.creation.values = slices.Clone(c.creation.values)
-	c.firstUse.values = slices.Clone(c.firstUse.values)
-	c.closed.values = slices.Clone(c.closed.values)
-	c.evictions.values = slices.Clone(c.evictions.values)
+	c.creation = c.creation.Clone()
+	c.firstUse = c.firstUse.Clone()
+	c.closed = c.closed.Clone()
+	c.evictions = c.evictions.Clone()
 	return c
 }
 
@@ -67,7 +68,7 @@ func (s CountStats) Mean() float64 {
 
 type ContainerStats struct {
 	ContainerCounters
-	Creation, FirstUse, Lifetime, Idle, Busy, IdleAtEviction DurationStats
+	Creation, FirstUse, Lifetime, Idle, Busy, IdleAtEviction window.DurationStats
 	Invocations, Reuses, InvocationsAtEviction               CountStats
 }
 
@@ -80,16 +81,16 @@ func (c ContainerStats) Utilization() float64 {
 }
 
 func (c containerSeries) stats() ContainerStats {
-	v := ContainerStats{ContainerCounters: c.ContainerCounters, Creation: durations(c.creation.values), FirstUse: durations(c.firstUse.values)}
-	for _, x := range c.closed.values {
-		v.Lifetime.observe(x.lifetime)
-		v.Idle.observe(x.idle)
-		v.Busy.observe(x.lifetime - x.idle)
+	v := ContainerStats{ContainerCounters: c.ContainerCounters, Creation: durations(c.creation.Values()), FirstUse: durations(c.firstUse.Values())}
+	for _, x := range c.closed.Values() {
+		v.Lifetime.Observe(x.lifetime)
+		v.Idle.Observe(x.idle)
+		v.Busy.Observe(x.lifetime - x.idle)
 		v.Invocations.observe(x.uses)
 		v.Reuses.observe(max(1, x.uses) - 1)
 	}
-	for _, x := range c.evictions.values {
-		v.IdleAtEviction.observe(x.idle)
+	for _, x := range c.evictions.Values() {
+		v.IdleAtEviction.Observe(x.idle)
 		v.InvocationsAtEviction.observe(x.uses)
 	}
 	return v

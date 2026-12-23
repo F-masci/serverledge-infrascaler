@@ -11,6 +11,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/api"
+	"github.com/serverledge-faas/serverledge/internal/api/monitoring"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -98,10 +99,10 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 	identity := func() node.NodeID {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		if err := api.GetMonitoring(e.NewContext(httptest.NewRequest(http.MethodGet, "/monitoring", nil), rec)); err != nil {
+		if err := monitoring.Handler(e.NewContext(httptest.NewRequest(http.MethodGet, "/monitoring", nil), rec)); err != nil {
 			t.Fatal(err)
 		}
-		var snapshot api.WorkerSnapshot
+		var snapshot monitoring.Snapshot
 		if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 			t.Fatal(err)
 		}
