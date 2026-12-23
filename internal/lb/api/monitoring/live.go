@@ -4,7 +4,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/lb/routing"
 	"github.com/serverledge-faas/serverledge/internal/lb/wake"
@@ -12,8 +11,8 @@ import (
 	shared "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring"
 )
 
-func outcomes(o lbstats.Outcomes) echo.Map {
-	return echo.Map{
+func outcomes(o lbstats.Outcomes) map[string]any {
+	return map[string]any{
 		"forwarded_total":      o.Forwarded,
 		"in_flight":            o.InFlight,
 		"completed_total":      o.Completed,
@@ -26,9 +25,9 @@ func outcomes(o lbstats.Outcomes) echo.Map {
 	}
 }
 
-func timings(s lbstats.Series) echo.Map {
+func timings(s lbstats.Series) map[string]any {
 	sync, async := s.Timings()
-	out := echo.Map{}
+	out := map[string]any{}
 	if sync.Response.Count > 0 {
 		out["sync"] = timingStats(sync)
 	}
@@ -38,13 +37,13 @@ func timings(s lbstats.Series) echo.Map {
 	return out
 }
 
-func wakeStats(w *wake.RingStatus) echo.Map {
+func wakeStats(w *wake.RingStatus) map[string]any {
 	if w == nil {
 		return nil
 	}
 	s := w.Stats
 	operation, hold := s.Durations()
-	return echo.Map{
+	return map[string]any{
 		"waking":               w.Waking,
 		"hold_timeout_seconds": w.Timeout.Seconds(),
 		"triggered_total":      s.Triggered,
@@ -67,9 +66,9 @@ func timestamp(t time.Time) *time.Time {
 	return &utc
 }
 
-func inventory(v routing.LiveView) ([]echo.Map, []echo.Map) {
-	rings := make([]echo.Map, 0, len(v.Inventory))
-	targets := make([]echo.Map, 0, v.Workers)
+func inventory(v routing.LiveView) ([]map[string]any, []map[string]any) {
+	rings := make([]map[string]any, 0, len(v.Inventory))
+	targets := make([]map[string]any, 0, v.Workers)
 	var selections uint64
 	for _, s := range v.Rings {
 		selections += s.Selected
@@ -124,10 +123,10 @@ func inventory(v routing.LiveView) ([]echo.Map, []echo.Map) {
 	return rings, targets
 }
 
-func history(items []lbstats.Invocation) []echo.Map {
-	rows := make([]echo.Map, 0, len(items))
+func history(items []lbstats.Invocation) []map[string]any {
+	rows := make([]map[string]any, 0, len(items))
 	for _, i := range items {
-		row := echo.Map{
+		row := map[string]any{
 			"finished_at":     i.Finished.UTC(),
 			"function":        i.Function,
 			"selected_ring":   i.Selected,
@@ -148,8 +147,8 @@ func history(items []lbstats.Invocation) []echo.Map {
 	return rows
 }
 
-func functions(items []lbstats.Function) []echo.Map {
-	rows := make([]echo.Map, 0, len(items))
+func functions(items []lbstats.Function) []map[string]any {
+	rows := make([]map[string]any, 0, len(items))
 	for _, f := range items {
 		row := outcomes(f.Outcomes)
 		row["function"] = f.Name
@@ -186,12 +185,12 @@ func routes(counts map[lbstats.Route]uint64) []route {
 	return rows
 }
 
-func decisions(enabled bool) echo.Map {
+func decisions(enabled bool) map[string]any {
 	if !enabled {
 		return nil
 	}
 	stats := mab.GlobalDecisionStats.Snapshot()
-	return echo.Map{
+	return map[string]any{
 		"direct_total":           stats.DirectExecutions,
 		"fallback_total":         stats.FallbackExecutions,
 		"cancelled_total":        stats.CancelledDecisions,

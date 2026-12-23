@@ -12,6 +12,7 @@ import (
 	stats "github.com/serverledge-faas/serverledge/internal/stats/infracontroller"
 	"github.com/serverledge-faas/serverledge/internal/stats/window"
 	shared "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring"
+	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/infracontroller"
 )
 
 const Path = "/monitoring"
@@ -24,13 +25,13 @@ func Handler(c *ic.Controller, id string) http.Handler {
 		s := c.Stats()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		payload := map[string]any{
-			"schema_version": 1, "instance_id": instance, "node_id": id,
-			"ring_id": s.RingID, "area": s.Area, "architecture": s.Arch,
-			"started_at":     started,
-			"sampled_at":     s.SampledAt.UTC(),
-			"uptime_seconds": s.SampledAt.Sub(started).Seconds(),
-			"stats":          snapshot(s),
+		payload := contract.Snapshot{
+			SchemaVersion: 1, InstanceID: instance, NodeID: id,
+			RingID: s.RingID, Area: s.Area, Architecture: s.Arch,
+			StartedAt:     started,
+			SampledAt:     s.SampledAt.UTC(),
+			UptimeSeconds: s.SampledAt.Sub(started).Seconds(),
+			Stats:         snapshot(s),
 		}
 		if err := json.NewEncoder(w).Encode(payload); err != nil {
 			logging.L().Warn("IC snapshot write failed", "err", err)
@@ -47,25 +48,25 @@ func timestamp(t time.Time) *time.Time {
 	return &utc
 }
 
-func snapshot(s ic.ControllerStats) map[string]any {
+func snapshot(s ic.ControllerStats) contract.Stats {
 	accepted := s.ScaleInAccepted + s.ScaleOutAccepted + s.HoldCount
-	return map[string]any{
-		"pool": map[string]any{
-			"nodes": counts(s.Pool.Counts), "capacity": counts(s.Pool.Capacity),
-			"min_capacity":       s.MinNodes,
-			"max_capacity":       s.MaxNodes,
-			"remaining_capacity": s.RemainingQuota,
-			"state_version":      s.StateVersion,
+	return contract.Stats{
+		Pool: &contract.Pool{
+			Nodes: counts(s.Pool.Counts), Capacity: counts(s.Pool.Capacity),
+			MinCapacity:       s.MinNodes,
+			MaxCapacity:       s.MaxNodes,
+			RemainingCapacity: s.RemainingQuota,
+			StateVersion:      s.StateVersion,
 		},
-		"resources": resources(s.Pool),
-		"nodes":     nodes(s), "flavors": flavors(s),
-		"scaling": map[string]any{
+		Resources: resources(s.Pool),
+		Nodes:     nodes(s), Flavors: flavors(s),
+		Scaling: map[string]any{
 			"can_scale_in":               s.CanScaleIn,
 			"can_scale_out":              s.CanScaleOut,
 			"cooldown_remaining_seconds": s.CooldownRemaining.Seconds(),
 			"last_action":                s.LastAction, "last_action_at": timestamp(s.LastActionAt),
 		},
-		"commands": map[string]any{
+		Commands: map[string]any{
 			"received_total":   accepted + s.RejectedCount + s.Duplicates,
 			"duplicates_total": s.Duplicates,
 			"accepted_total":   accepted,
@@ -79,8 +80,8 @@ func snapshot(s ic.ControllerStats) map[string]any {
 			"receipt_limit":    s.ReceiptLimit, "retained": s.Receipts, "evicted_total": s.Evicted,
 			"active": commands(s.Active, s.SampledAt),
 		},
-		"recent_commands": commands(s.Recent, s.SampledAt),
-		"lifecycle": map[string]any{
+		RecentCommands: commands(s.Recent, s.SampledAt),
+		Lifecycle: map[string]any{
 			"requested_total":           s.Requested,
 			"scheduled_total":           s.Scheduled,
 			"pending":                   s.Scheduled - s.ScaleOutCompleted - s.ScaleOutFailed - s.ScaleInSuspended - s.ScaleInTerminated - s.ScaleInFailed,
@@ -92,8 +93,8 @@ func snapshot(s ic.ControllerStats) map[string]any {
 			"scale_in_failed_total":     s.ScaleInFailed,
 			"standby_expired_total":     s.StandbyExpired,
 		},
-		"failures": s.Failures,
-		"wake": map[string]any{
+		Failures: s.Failures,
+		Wake: map[string]any{
 			"received_total":    s.WakeRequests,
 			"accepted_total":    s.WakeCount,
 			"rejected_total":    s.WakeRejected,
@@ -102,8 +103,8 @@ func snapshot(s ic.ControllerStats) map[string]any {
 			"provisioned_total": s.WakeProvisioned,
 			"failed_total":      s.WakeFailed,
 		},
-		"timing":      timings(s.Snapshot),
-		"observation": observation(s),
+		Timing:      timings(s.Snapshot),
+		Observation: observation(s),
 	}
 }
 

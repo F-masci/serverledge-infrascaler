@@ -19,3 +19,6 @@ data/
 logs/
 # examples/kepler_cpu_smoke.py
 logs/kepler-serverledge-smoke
+
+web/monitoring/node_modules/
+web/monitoring/dist/

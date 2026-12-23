@@ -3,7 +3,7 @@ GO=go
 all: serverledge executor serverledge-cli serverledge-profiling lb infracontroller
 
 serverledge:
-	$(GO) build -o $(BIN)/$@ cmd/$@/main.go
+	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/main.go
 
 lb:
 	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/main.go
@@ -19,6 +19,10 @@ serverledge-profiling:
 
 executor:
 	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/executor.go
+
+monitoring:
+	cd web/monitoring && npm ci && npm run build
+	CGO_ENABLED=0 $(GO) build -o $(BIN)/monitoring ./cmd/monitoring
 
 DOCKERHUB_USER=grussorusso
 images:  image-python image-nodejs17ng image-base image-go
@@ -78,7 +82,7 @@ coverage:
 	@$(GO) tool cover -func=coverage.out | tail -n 1
 
 
-.PHONY: serverledge serverledge-cli serverledge-profiling lb infracontroller executor test unit-test coverage integration-test images
+.PHONY: serverledge serverledge-cli serverledge-profiling lb infracontroller executor test unit-test coverage integration-test images monitoring
 
 clean:
 	@test -n "$(BIN)" && [ -d "$(BIN)" ] && rm -rf $(BIN) || { echo "Invalid BIN directory: $(BIN)"; exit 1; } && go clean -testcache

@@ -15,6 +15,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	workercontract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 	"github.com/serverledge-faas/serverledge/utils"
 )
 
@@ -102,7 +103,7 @@ func TestDrainEndpointsAndStatusReporting(t *testing.T) {
 		if err := monitoring.Handler(e.NewContext(httptest.NewRequest(http.MethodGet, "/monitoring", nil), rec)); err != nil {
 			t.Fatal(err)
 		}
-		var snapshot monitoring.Snapshot
+		var snapshot workercontract.Snapshot
 		if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 			t.Fatal(err)
 		}

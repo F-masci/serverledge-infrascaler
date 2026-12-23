@@ -8,6 +8,7 @@ import (
 	"github.com/lithammer/shortuuid"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
+	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
 
 const Path = "/monitoring"
@@ -21,9 +22,41 @@ var (
 func Handler(c echo.Context) error {
 	id := node.LocalNode
 	stats := buildStats(node.Stats())
+	if c.QueryParam("recent") == "true" {
+		for _, v := range worker.Default.RecentInvocations() {
+			item := contract.Invocation{
+				Finished: v.Finished.UTC(),
+				Function: v.Function,
+				Async:    v.Async,
+				Route:    "cold",
+				Result:   "success",
+				Elapsed:  v.Elapsed.Seconds(),
+			}
+			if v.Warm {
+				item.Route = "warm"
+			}
+			if v.Remote {
+				item.Route = "remote"
+				if v.Async {
+					item.Result = "accepted"
+				}
+			}
+			if v.Failed {
+				item.Result = "failed"
+			}
+			if v.Dropped {
+				item.Result = "dropped"
+				item.Route = ""
+			}
+			if v.SLOEvaluated {
+				item.SLOMet = &v.SLOMet
+			}
+			stats.Recent = append(stats.Recent, item)
+		}
+	}
 	now := time.Now().UTC()
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, Snapshot{
+	return c.JSON(http.StatusOK, contract.Snapshot{
 		SchemaVersion: 1,
 		InstanceID:    workerInstanceID,
 		NodeID:        id.Key,
@@ -37,11 +70,11 @@ func Handler(c echo.Context) error {
 	})
 }
 
-func buildStats(s worker.RuntimeStats) Stats {
+func buildStats(s worker.RuntimeStats) contract.Stats {
 	usage := worker.Default.Usage()
-	pools := make([]Pool, len(s.Containers.Pools))
+	pools := make([]contract.Pool, len(s.Containers.Pools))
 	for i, p := range s.Containers.Pools {
-		pools[i] = Pool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
+		pools[i] = contract.Pool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
 		if usage != nil {
 			if m, ok := usage.Pools[p.Function]; ok {
 				memory := buildPoolMemory(m)
@@ -50,11 +83,11 @@ func buildStats(s worker.RuntimeStats) Stats {
 		}
 	}
 	registry := worker.Default.RegistrySnapshot()
-	v := Stats{
+	v := contract.Stats{
 		ResourceUsage: buildUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
 		LifecycleWindowSize: registry.LifecycleWindowSize,
 		Lifecycle:           buildContainers(registry.Containers),
-		Functions:           make([]Function, 0, len(registry.Functions)),
+		Functions:           make([]contract.Function, 0, len(registry.Functions)),
 		QueueLength:         s.Scheduling.QueueLength, QueueCapacity: s.Scheduling.QueueCapacity,
 		LocalDecisions: s.Scheduling.LocalDecisions, OffloadFailures: s.Scheduling.OffloadFailures,
 		DropReasons: map[string]int64{
@@ -65,7 +98,9 @@ func buildStats(s worker.RuntimeStats) Stats {
 			"no_offload_target":        s.Scheduling.DropReasons[worker.NoOffloadTarget],
 			"offloading_disabled":      s.Scheduling.DropReasons[worker.OffloadingDisabled],
 		},
-		SLOEvaluated: s.Executions.SLOMet + s.Executions.SLOViolated, SLOMet: s.Executions.SLOMet, SLOViolated: s.Executions.SLOViolated,
+		SLOEvaluated:     s.Executions.SLOMet + s.Executions.SLOViolated,
+		SLOMet:           s.Executions.SLOMet,
+		SLOViolated:      s.Executions.SLOViolated,
 		WindowSize:       registry.WindowSize,
 		HTTPReceived:     s.Admission.HTTPReceived,
 		HTTPAdmitted:     s.Admission.HTTPAdmitted,
@@ -91,9 +126,9 @@ func buildStats(s worker.RuntimeStats) Stats {
 	}
 	for _, f := range registry.Functions {
 		w := f.Workload
-		v.Functions = append(v.Functions, Function{
+		v.Functions = append(v.Functions, contract.Function{
 			Function: f.Name, Generation: f.Generation, Profile: buildProfile(f.Profile),
-			Workload: Workload{
+			Workload: contract.Workload{
 				Submissions: w.Submissions, Successes: w.Successes, Failures: w.Failures,
 				WarmStarts: w.WarmStarts, ColdStarts: w.ColdStarts, Drops: w.Drops,
 				Offloads: w.Offloads, OffloadFailures: w.OffloadFailures,
@@ -101,6 +136,6 @@ func buildStats(s worker.RuntimeStats) Stats {
 			Containers: buildContainers(f.Containers),
 		})
 	}
-	v.setTimings(&registry)
+	setTimings(&v, &registry)
 	return v
 }

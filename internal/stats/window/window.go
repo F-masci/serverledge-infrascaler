@@ -29,6 +29,14 @@ func (w *Ring[T]) Add(value T, size int) {
 // Values borrows the backing slice in storage order, not chronological order.
 func (w Ring[T]) Values() []T { return w.values }
 
+// Ordered returns an independent copy from oldest to newest, including
+// the wrap-around of a full ring. No timestamp sort is needed.
+func (w Ring[T]) Ordered() []T {
+	out := make([]T, 0, len(w.values))
+	out = append(out, w.values[w.next:]...)
+	return append(out, w.values[:w.next]...)
+}
+
 func (w Ring[T]) Clone() Ring[T] {
 	w.values = slices.Clone(w.values)
 	return w
