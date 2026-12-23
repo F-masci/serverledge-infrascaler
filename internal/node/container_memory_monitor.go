@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/container"
@@ -44,6 +45,7 @@ func memoryMonitorInterval() time.Duration {
 
 // A monitor is associated with a single container
 type containerMemoryMonitor struct {
+	latest       atomic.Pointer[memoryReading]
 	id           container.ContainerID
 	functionName string
 	machineTag   string
@@ -132,6 +134,7 @@ func (m *containerMemoryMonitor) takeSample(reason string) {
 		return
 	}
 
+	m.latest.Store(&memoryReading{bytes: snapshot.MemoryUsageBytes, at: time.Now()})
 	log.Printf(
 		"%s event=memory_sample ts=%d "+
 			"container_id=%q function=%q machine_tag=%q "+

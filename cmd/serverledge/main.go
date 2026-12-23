@@ -122,6 +122,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	intervalMS := config.GetInt(config.RESOURCE_SAMPLE_MS, 2000)
+	readLimit := config.GetInt(config.CONTAINER_READ_LIMIT, 8)
+	if intervalMS < 0 || (intervalMS > 0 && intervalMS < 100) || intervalMS > int(time.Hour/time.Millisecond) || readLimit < 0 {
+		fatal("invalid monitoring settings", "resource_sample_ms", intervalMS, "container_reads_per_sample", readLimit)
+	}
 	size := config.GetInt(config.TIMING_WINDOW_SIZE, worker.DefaultWindowSize)
 	limit := config.GetInt(config.MAX_TIMING_FUNCTIONS, worker.DefaultMaxFunctions)
 	if size <= 0 || limit <= 0 {
@@ -171,6 +176,11 @@ func main() {
 	policyName := config.GetString(config.SCHEDULING_POLICY, "default")
 	logger.Info("configured scheduling policy", "policy", policyName)
 	go scheduling.Run(policy.New(policyName))
+	samplingCtx, stopSampling := context.WithCancel(context.Background())
+	defer stopSampling()
+	if intervalMS > 0 {
+		go node.SampleResources(samplingCtx, time.Duration(intervalMS)*time.Millisecond, readLimit)
+	}
 
 	// Workflow offloading policy
 	workflow.CreateOffloadingPolicy()
@@ -192,6 +202,7 @@ func main() {
 
 	// Register a signal handler to cleanup things on termination
 	api.RegisterTerminationHandler(e, func() {
+		stopSampling()
 		if dashboard != nil {
 			dashboard.Stop()
 		}

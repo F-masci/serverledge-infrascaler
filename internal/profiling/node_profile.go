@@ -2,8 +2,10 @@ package profiling
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -170,42 +172,7 @@ func ReadNodeResourceSnapshot() (NodeResourceSnapshot, error) {
 
 func readNodeResourceSnapshotFromRoot(procRoot string) (NodeResourceSnapshot, error) {
 
-	snapshot := NodeResourceSnapshot{ReadAt: time.Now()}
-	var collectionErrors []error
-	statData, err := os.ReadFile(filepath.Join(procRoot, "stat"))
-	if err != nil {
-		message := fmt.Sprintf("proc_stat_read_failed: %v", err)
-		snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
-		collectionErrors = append(collectionErrors, errors.New(message))
-	} else {
-		cpu, parseErr := parseProcStat(statData)
-		if parseErr != nil {
-			message := fmt.Sprintf("proc_stat_parse_failed: %v", parseErr)
-			snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
-			collectionErrors = append(collectionErrors, errors.New(message))
-		} else {
-			snapshot.CPU = cpu
-			snapshot.CPUAvailable = true
-		}
-	}
-
-	memInfoData, err := os.ReadFile(filepath.Join(procRoot, "meminfo"))
-	if err != nil {
-		message := fmt.Sprintf("proc_meminfo_read_failed: %v", err)
-		snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
-		collectionErrors = append(collectionErrors, errors.New(message))
-	} else {
-		memory, parseErr := parseProcMemInfo(memInfoData)
-		if parseErr != nil {
-			message := fmt.Sprintf("proc_meminfo_parse_failed: %v", parseErr)
-			snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
-			collectionErrors = append(collectionErrors, errors.New(message))
-		} else {
-			snapshot.Memory = memory
-			snapshot.MemoryAvailable = true
-		}
-	}
-
+	snapshot, collectionErrors := readNodeUsage(procRoot)
 	vmStatData, err := os.ReadFile(filepath.Join(procRoot, "vmstat"))
 	if err != nil {
 		message := fmt.Sprintf("proc_vmstat_read_failed: %v", err)
@@ -312,19 +279,37 @@ func BuildNodeResourceProfile(before NodeResourceSnapshot, after NodeResourceSna
 	return profile
 }
 
-func parseProcStat(data []byte) (NodeCPUStatSnapshot, error) {
+func parseProcStat(data io.Reader) (NodeCPUStatSnapshot, error) {
 
 	var result NodeCPUStatSnapshot
 	var aggregateFound bool
 
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) == 0 {
-			continue
+	// The CPU lines are contiguous at the start of /proc/stat. Stop before
+	// the potentially very large interrupt counters and parse only the
+	// aggregate values, counting the logical CPUs from their names.
+	reader := bufio.NewReader(data)
+	for {
+		prefix, err := reader.Peek(3)
+		if err == io.EOF {
+			break
 		}
-
-		if fields[0] == "cpu" {
+		if err != nil {
+			return result, fmt.Errorf("read /proc/stat: %w", err)
+		}
+		if string(prefix) != "cpu" {
+			break
+		}
+		line, err := reader.ReadSlice('\n')
+		if err != nil && err != io.EOF {
+			return result, fmt.Errorf("read CPU counters: %w", err)
+		}
+		end := bytes.IndexAny(line, " \t\n")
+		if end < 0 {
+			end = len(line)
+		}
+		name := string(line[:end])
+		if name == "cpu" {
+			fields := strings.Fields(string(line))
 			if len(fields) < 5 {
 				return result, fmt.Errorf("aggregate cpu line has %d fields", len(fields))
 			}
@@ -354,13 +339,9 @@ func parseProcStat(data []byte) (NodeCPUStatSnapshot, error) {
 			continue
 		}
 
-		if isPerCPUName(fields[0]) {
+		if isPerCPUName(name) {
 			result.AvailableCPUs++
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return result, fmt.Errorf("scan /proc/stat: %w", err)
 	}
 
 	if !aggregateFound {
@@ -374,10 +355,10 @@ func parseProcStat(data []byte) (NodeCPUStatSnapshot, error) {
 	return result, nil
 }
 
-func parseProcMemInfo(data []byte) (NodeMemorySnapshot, error) {
+func parseProcMemInfo(data io.Reader) (NodeMemorySnapshot, error) {
 
 	values := make(map[string]uint64)
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	scanner := bufio.NewScanner(data)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 2 {
@@ -411,6 +392,9 @@ func parseProcMemInfo(data []byte) (NodeMemorySnapshot, error) {
 		}
 
 		values[key] = value * multiplier
+		if len(values) == 3 {
+			break
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -677,4 +661,53 @@ func sumNodeUint64(values ...uint64) uint64 {
 	}
 
 	return result
+}
+
+// ReadNodeUsage reuses the profiling readers without scanning vmstat or
+// converting ticks to milliseconds for every monitoring sample.
+func ReadNodeUsage() NodeResourceSnapshot {
+	snapshot, _ := readNodeUsage(defaultProcRoot)
+	return snapshot
+}
+
+func readNodeUsage(procRoot string) (NodeResourceSnapshot, []error) {
+	snapshot := NodeResourceSnapshot{ReadAt: time.Now()}
+	var collectionErrors []error
+	statData, err := os.Open(filepath.Join(procRoot, "stat"))
+	if err != nil {
+		message := fmt.Sprintf("proc_stat_read_failed: %v", err)
+		snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
+		collectionErrors = append(collectionErrors, errors.New(message))
+	} else {
+		cpu, parseErr := parseProcStat(statData)
+		statData.Close()
+		if parseErr != nil {
+			message := fmt.Sprintf("proc_stat_parse_failed: %v", parseErr)
+			snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
+			collectionErrors = append(collectionErrors, errors.New(message))
+		} else {
+			snapshot.CPU = cpu
+			snapshot.CPUAvailable = true
+		}
+	}
+
+	memInfoData, err := os.Open(filepath.Join(procRoot, "meminfo"))
+	if err != nil {
+		message := fmt.Sprintf("proc_meminfo_read_failed: %v", err)
+		snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
+		collectionErrors = append(collectionErrors, errors.New(message))
+	} else {
+		memory, parseErr := parseProcMemInfo(memInfoData)
+		memInfoData.Close()
+		if parseErr != nil {
+			message := fmt.Sprintf("proc_meminfo_parse_failed: %v", parseErr)
+			snapshot.CollectionErrors = append(snapshot.CollectionErrors, message)
+			collectionErrors = append(collectionErrors, errors.New(message))
+		} else {
+			snapshot.Memory = memory
+			snapshot.MemoryAvailable = true
+		}
+	}
+
+	return snapshot, collectionErrors
 }

@@ -23,7 +23,9 @@ func Run(p policy.Policy) {
 	requests = make(chan *policy.Request, 500)
 	completions = make(chan *completionNotification, 500)
 
+	node.LocalResources.Lock()
 	node.LocalResources.Init()
+	node.LocalResources.Unlock()
 	logging.L().Info("initialized local resources", "resources", node.LocalResources.String())
 
 	container.InitDockerContainerFactory()
@@ -117,6 +119,7 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 		err := Execute(decision.Container, req, decision.Warm)
 		worker.Default.RecordExecution(worker.Execution{
 			Area: node.LocalNode.Area, Function: r.Fun.Name,
+			Profile: req.ResourceProfile, ConfiguredCPUs: r.Fun.CPUDemand,
 			Warm: decision.Warm, Success: err == nil, Async: async, Timing: req.timing, SLOTargetS: r.Fun.SLOTargetS,
 			Duration: req.Duration, InitTime: req.InitTime, OutputBytes: len(req.Result),
 		})

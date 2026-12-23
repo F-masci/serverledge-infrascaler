@@ -3,6 +3,7 @@ package api
 import "github.com/serverledge-faas/serverledge/internal/stats/worker"
 
 type MonitoringFunction struct {
+	Profile    *MonitoringProfile   `json:"resource_profile,omitempty"`
 	Function   string               `json:"function"`
 	Generation uint64               `json:"generation"`
 	Workload   MonitoringWorkload   `json:"workload"`

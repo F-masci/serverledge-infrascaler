@@ -15,7 +15,12 @@ const dockerStatsTimeout = 2 * time.Second
 // GetResourceSnapshot reads one non-streaming Docker statistics sample for a running container.
 func (cf *DockerFactory) GetResourceSnapshot(contID ContainerID) (profiling.ResourceSnapshot, error) {
 
-	ctx, cancel := context.WithTimeout(cf.ctx, dockerStatsTimeout)
+	return cf.ResourceSnapshotContext(cf.ctx, contID)
+}
+
+// ResourceSnapshotContext permits the periodic sampler to bound a whole batch.
+func (cf *DockerFactory) ResourceSnapshotContext(parent context.Context, contID ContainerID) (profiling.ResourceSnapshot, error) {
+	ctx, cancel := context.WithTimeout(parent, dockerStatsTimeout)
 	defer cancel()
 	statsReader, err := cf.cli.ContainerStatsOneShot(ctx, contID)
 	if err != nil {

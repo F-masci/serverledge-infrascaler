@@ -124,6 +124,19 @@ func nodeDashboardSections(width, rows int) []ui.Section {
 	}
 	sections = append(sections, recentSection(width, min(5, rows-3)))
 	rows -= 8
+	if u := worker.Default.Usage(); u != nil && width >= 68 && len(sections) > 1 {
+		lines := usageLines(u)
+		if rows >= 6 {
+			sections = append(sections, ui.Section{Title: "Measured usage · host / VM", Lines: lines})
+			rows -= 2 + len(lines)
+		} else if rows > 0 {
+			n := min(rows, len(lines))
+			sections[0].Lines = append(sections[0].Lines, lines[:n]...)
+			rows -= n
+		} else if rows == 0 && len(sections[0].Lines) >= 3 {
+			sections[0].Lines[1] = lines[0]
+		}
+	}
 	if rows > 0 && rows < 4 && width >= 68 {
 		life, _ := worker.Default.RecentWorkloads(0)
 		sections[0].Lines = append(sections[0].Lines, fmt.Sprintf("Created %d cold / %d prewarm · %d expired / %d evicted", life.ColdCreated, life.PrewarmCreated, life.Expired, life.Evicted))
@@ -148,6 +161,23 @@ func nodeDashboardSections(width, rows int) []ui.Section {
 			}
 			sections = append(sections, ui.Section{Title: "Recent functions · current generation", Lines: lines})
 			rows -= len(lines) + 2
+			if rows >= 3 {
+				var profiles []string
+				for _, f := range functions {
+					p := f.Profile
+					if p.User.Count == 0 {
+						continue
+					}
+					profiles = append(profiles, fmt.Sprintf("%-18.18s %.2f cores · %.1f%% of quota · %d samples", cleanName(f.Name), p.MeanCores, 100*p.MeanEfficiency, p.User.Count))
+					if len(profiles) == rows-2 {
+						break
+					}
+				}
+				if len(profiles) > 0 {
+					sections = append(sections, ui.Section{Title: "Warm invocation profiles", Lines: profiles})
+					rows -= len(profiles) + 2
+				}
+			}
 		}
 	}
 	if rows >= 4 && q.Drops > 0 {
@@ -232,4 +262,27 @@ func recentSection(width, limit int) ui.Section {
 		lines[i+1] = row(v.Finished.Format("15:04:05"), cleanName(v.Function), mode, route, result, elapsed, slo)
 	}
 	return ui.Section{Title: "Latest invocations · newest first", Lines: lines}
+}
+
+func usageLines(u *worker.ResourceUsage) []string {
+	if u.Stale(time.Now()) {
+		return []string{"Host measurements stale · last sample " + u.SampledAt.Format("15:04:05")}
+	}
+	cpu, ram := "—", "—"
+	if u.CPU.Available {
+		cpu = fmt.Sprintf("%.1f%%", u.CPU.Busy*100)
+	}
+	if u.MemoryAvailable {
+		ram = fmt.Sprintf("%d / %d MiB", (u.Memory.TotalBytes-u.Memory.AvailableBytes)>>20, u.Memory.TotalBytes>>20)
+	}
+	memory := func(m worker.MemoryUsage) string {
+		if m.Containers != m.Measured {
+			return fmt.Sprintf("partial (%d/%d)", m.Measured, m.Containers)
+		}
+		return fmt.Sprintf("%.1f MiB", float64(m.Bytes)/(1<<20))
+	}
+	return []string{
+		fmt.Sprintf("Host CPU %s · RAM %s · %s", cpu, ram, u.SampledAt.Format("15:04:05")),
+		fmt.Sprintf("Container RAM · busy %s · warm %s", memory(u.Containers.Busy), memory(u.Containers.Warm)),
+	}
 }

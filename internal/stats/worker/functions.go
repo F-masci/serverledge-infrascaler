@@ -13,6 +13,7 @@ type Workload struct {
 }
 
 type functionEntry struct {
+	profile    profileWindow
 	entry      *list.Element
 	generation uint64
 	workload   Workload
@@ -49,6 +50,9 @@ func (t *functionRegistry) recordExecution(e Execution, outcome sloOutcome) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f := t.touch(e.Function)
+	if e.Profile != nil {
+		f.profile.record(e, t.size)
+	}
 	if e.Warm {
 		f.workload.WarmStarts++
 	} else {
@@ -76,6 +80,7 @@ func (t *functionRegistry) recordExecution(e Execution, outcome sloOutcome) {
 }
 
 type FunctionStats struct {
+	Profile    ProfileStats
 	Name       string
 	Generation uint64
 	Workload   Workload
@@ -83,11 +88,11 @@ type FunctionStats struct {
 }
 
 type RegistrySnapshot struct {
-	Functions                       []FunctionStats
-	Containers                      ContainerStats
-	Local                           map[TimingKey]LocalTimingStats
-	Forwarded                       map[ForwardingKey]DurationStats
-	WindowSize, LifecycleWindowSize int
+	Functions                                          []FunctionStats
+	Containers                                         ContainerStats
+	Local                                              map[TimingKey]LocalTimingStats
+	Forwarded                                          map[ForwardingKey]DurationStats
+	WindowSize, LifecycleWindowSize, ProfileWindowSize int
 }
 
 // Copy a single function at a time. Sorting and aggregation never hold the
@@ -104,6 +109,7 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 	slices.Sort(names)
 	out := RegistrySnapshot{
 		WindowSize:          t.size,
+		ProfileWindowSize:   min(t.size, maxProfileSamples),
 		LifecycleWindowSize: t.lifeSize,
 		Containers:          global.stats(),
 		Functions:           make([]FunctionStats, 0, len(names)),
@@ -119,6 +125,8 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		}
 		v := FunctionStats{Name: name, Generation: f.generation, Workload: f.workload}
 		life := f.containers.clone()
+		profile := f.profile
+		profile.samples.values = slices.Clone(profile.samples.values)
 		var locals [4]struct {
 			key      TimingKey
 			samples  []LocalTiming
@@ -143,6 +151,7 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		}
 		t.mu.Unlock()
 		v.Containers = life.stats()
+		v.Profile = profile.stats()
 		out.Functions = append(out.Functions, v)
 		for _, w := range locals {
 			if w.samples != nil {
@@ -167,7 +176,7 @@ func (s *Store) RecentWorkloads(limit int) (ContainerStats, []FunctionStats) {
 	for el := t.recent.Front(); el != nil && len(recent) < limit; el = el.Next() {
 		name := el.Value.(string)
 		f := t.functions[name]
-		recent = append(recent, FunctionStats{Name: name, Generation: f.generation, Workload: f.workload})
+		recent = append(recent, FunctionStats{Name: name, Generation: f.generation, Workload: f.workload, Profile: f.profile.stats()})
 	}
 	t.mu.Unlock()
 	return global.stats(), recent

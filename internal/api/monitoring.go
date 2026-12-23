@@ -17,13 +17,16 @@ var (
 )
 
 type MonitoringPool struct {
-	Function string `json:"function"`
-	Busy     int    `json:"busy"`
-	Warm     int    `json:"warm"`
+	Memory   *MonitoringPoolMemory `json:"memory"`
+	Function string                `json:"function"`
+	Busy     int                   `json:"busy"`
+	Warm     int                   `json:"warm"`
 }
 
 // MonitoringStats defines the stats object in version 1 of /monitoring.
 type MonitoringStats struct {
+	ResourceUsage       *MonitoringUsage       `json:"resource_usage"`
+	ProfileWindowSize   int                    `json:"profile_window_size"`
 	LifecycleWindowSize int                    `json:"lifecycle_window_size"`
 	Lifecycle           MonitoringContainers   `json:"container_lifecycle"`
 	Functions           []MonitoringFunction   `json:"functions"`
@@ -96,12 +99,20 @@ func GetMonitoring(c echo.Context) error {
 }
 
 func monitoringStats(s worker.RuntimeStats) MonitoringStats {
+	usage := worker.Default.Usage()
 	pools := make([]MonitoringPool, len(s.Containers.Pools))
 	for i, p := range s.Containers.Pools {
 		pools[i] = MonitoringPool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
+		if usage != nil {
+			if m, ok := usage.Pools[p.Function]; ok {
+				memory := monitoringPoolMemory(m)
+				pools[i].Memory = &memory
+			}
+		}
 	}
 	registry := worker.Default.RegistrySnapshot()
 	v := MonitoringStats{
+		ResourceUsage: monitoringUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
 		LifecycleWindowSize: registry.LifecycleWindowSize,
 		Lifecycle:           monitoringContainers(registry.Containers),
 		Functions:           make([]MonitoringFunction, 0, len(registry.Functions)),
@@ -142,7 +153,7 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 	for _, f := range registry.Functions {
 		w := f.Workload
 		v.Functions = append(v.Functions, MonitoringFunction{
-			Function: f.Name, Generation: f.Generation,
+			Function: f.Name, Generation: f.Generation, Profile: monitoringProfile(f.Profile),
 			Workload: MonitoringWorkload{
 				Submissions: w.Submissions, Successes: w.Successes, Failures: w.Failures,
 				WarmStarts: w.WarmStarts, ColdStarts: w.ColdStarts, Drops: w.Drops,

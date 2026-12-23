@@ -1,6 +1,9 @@
 package worker
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/serverledge-faas/serverledge/internal/profiling"
+)
 
 var durationBuckets = prometheus.ExponentialBuckets(0.01, 2, 15)
 
@@ -66,6 +69,8 @@ func (s *Store) Collectors() []prometheus.Collector {
 // Execution describes a completed local attempt. Failed attempts count toward
 // runtime totals. Only successful executions contribute to function histograms.
 type Execution struct {
+	Profile              *profiling.InvocationResourceProfile
+	ConfiguredCPUs       float64
 	Area, Function       string
 	Warm, Success, Async bool
 	Timing               LocalTiming

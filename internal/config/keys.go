@@ -120,6 +120,10 @@ const MAB_REWARD_KEPLER_ZONE = "mab.reward.kepler.zone"
 const LISTEN_UDP_PORT = "registry.udp.port"
 
 // Timing window size and maximum number of timing functions
+// Set to zero to disable periodic live host and container measurements.
+const RESOURCE_SAMPLE_MS = "monitoring.resource_sample_ms"
+const CONTAINER_READ_LIMIT = "monitoring.container_reads_per_sample"
+
 const TIMING_WINDOW_SIZE = "monitoring.timing_window_size"
 const MAX_TIMING_FUNCTIONS = "monitoring.max_timing_functions"
 

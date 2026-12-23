@@ -8,6 +8,7 @@ import (
 
 // Store collects process-wide events. Create an isolated instance with NewStore.
 type Store struct {
+	usage                                       atomic.Pointer[ResourceUsage]
 	history                                     invocationHistory
 	registry                                    functionRegistry
 	series                                      *series
