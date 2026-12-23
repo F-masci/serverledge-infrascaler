@@ -30,12 +30,14 @@ export function Facts({ title, items }: { title: string; items: Record<string, s
 export function DetailView({
   id,
   revision,
+  instance,
   minutes,
   interval,
   paused,
 }: {
   id: string
   revision: number
+  instance: string
   minutes: number
   interval: number
   paused: boolean
@@ -47,8 +49,8 @@ export function DetailView({
     const abort = new AbortController()
     get<Detail>('workers/' + encodeURIComponent(id), abort.signal)
       .then((data) => {
-        if (abort.signal.aborted || data.revision !== revision) return
-        set(data)
+        if (abort.signal.aborted || data.instance_id !== instance) return
+        set((prev) => (prev && data.revision < prev.revision ? prev : data))
         fail('')
       })
       .catch((e) => {
@@ -56,7 +58,7 @@ export function DetailView({
           fail(e.message === '404' ? 'This worker left the zone.' : 'Unable to read worker data.')
       })
     return () => abort.abort()
-  }, [id, revision, paused])
+  }, [id, instance, revision, paused])
   if (paused && !d) return <section className="card empty">Resume to load this worker.</section>
   if (error || !d)
     return <section className="card empty">{error || 'Reading worker snapshot…'}</section>
@@ -111,7 +113,8 @@ export function DetailView({
                 'CPU allocated': fmt(m.cpu_allocated) + ' / ' + fmt(m.cpu_total),
                 'Host CPU': pct(m.cpu_usage == null ? null : m.cpu_usage * 100),
                 'Host memory': mem ? pct(ratio(mem.used_bytes, mem.total_bytes)) : '—',
-                'Allocated memory': fmt(m.memory_allocated_mb) + ' MB',
+                'Allocated memory':
+                  fmt(m.memory_allocated_mb) + ' / ' + fmt(m.memory_total_mb) + ' MiB',
                 'Warm / busy containers': m.warm + ' / ' + m.busy,
               }}
             />

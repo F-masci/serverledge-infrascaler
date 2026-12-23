@@ -19,9 +19,15 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 		if dt > 0 && cur.Ingress >= prev.Ingress {
 			rate := float64(cur.Ingress-prev.Ingress) / dt
 			p.Ingress = &rate
-			if cur.Rejected >= prev.Rejected {
-				v := float64(cur.Rejected-prev.Rejected) / dt
-				p.Rejected = &v
+			if cur.LocalRejected >= prev.LocalRejected && cur.UpstreamRejected >= prev.UpstreamRejected {
+				local := float64(cur.LocalRejected-prev.LocalRejected) / dt
+				upstream := float64(cur.UpstreamRejected-prev.UpstreamRejected) / dt
+				total := local + upstream
+				p.LocalRejected, p.UpstreamRejected, p.Rejected = &local, &upstream, &total
+			}
+			if cur.LBErrors >= prev.LBErrors {
+				v := float64(cur.LBErrors-prev.LBErrors) / dt
+				p.LBErrors = &v
 			}
 		}
 		return p, nil
@@ -73,7 +79,7 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 		return p, functions
 	}
 	a := prev.Worker
-	valid := true
+	valid := s.LocalDecisions >= a.LocalDecisions
 	rate := func(n, b int64) float64 {
 		if n < b {
 			valid = false
@@ -93,8 +99,10 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 	r.Executions = rate(s.InvocationsOK, a.InvocationsOK) + r.Errors
 	if valid {
 		r.Delta = model.Counts{
+			Decisions:  (s.LocalDecisions - a.LocalDecisions) + (s.Offloads - a.Offloads) + (s.Drops - a.Drops),
 			Executions: s.InvocationsOK - a.InvocationsOK + (s.InvocationsFail - a.InvocationsFail),
 			Errors:     s.InvocationsFail - a.InvocationsFail,
+			Drops:      s.Drops - a.Drops,
 			Cold:       s.ColdStarts - a.ColdStarts,
 			Warm:       s.WarmStarts - a.WarmStarts,
 			Evaluated:  s.SLOEvaluated - a.SLOEvaluated,
@@ -103,6 +111,16 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 		p.Rates = &r
 	}
 	return p, functions
+}
+
+func addRate(total **float64, rate *float64) {
+	if rate == nil {
+		return
+	}
+	if *total == nil {
+		*total = new(float64)
+	}
+	**total += *rate
 }
 
 func Zone(now time.Time, components []model.Component) model.Zone {
@@ -122,17 +140,12 @@ func Zone(now time.Time, components []model.Component) model.Zone {
 			continue
 		}
 		if c.Kind == model.LB && c.Ingress != nil {
-			if z.Ingress == nil {
-				z.Ingress = new(float64)
-			}
-			*z.Ingress += *c.Ingress
 			z.IngressSources++
-			if c.Rejected != nil {
-				if z.Rejected == nil {
-					z.Rejected = new(float64)
-				}
-				*z.Rejected += *c.Rejected
-			}
+			addRate(&z.Ingress, c.Ingress)
+			addRate(&z.Rejected, c.Rejected)
+			addRate(&z.LocalRejected, c.LocalRejected)
+			addRate(&z.UpstreamRejected, c.UpstreamRejected)
+			addRate(&z.LBErrors, c.LBErrors)
 		}
 		if c.Kind != model.Worker {
 			continue

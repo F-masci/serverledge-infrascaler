@@ -123,10 +123,20 @@ func Routes(ctx context.Context, e *echo.Echo, s *store.Store) {
 		w.Header().Set("X-Accel-Buffering", "no")
 		rc := http.NewResponseController(w.Writer)
 		defer rc.SetWriteDeadline(time.Time{})
+		var lastRev uint64
+		sent := false
 		for {
 			rev, changed := s.Changes()
 			rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if _, err := fmt.Fprintf(w, "id: %d\ndata: %d\n\n", rev, rev); err != nil {
+			var err error
+			if !sent || rev != lastRev {
+				_, err = fmt.Fprintf(w, "id: %d\ndata: %d\n\n", rev, rev)
+				lastRev = rev
+				sent = true
+			} else {
+				_, err = fmt.Fprint(w, ": keepalive\n\n")
+			}
+			if err != nil {
 				return nil
 			}
 			w.Flush()

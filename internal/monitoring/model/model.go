@@ -28,14 +28,15 @@ type Target struct {
 func (t Target) Key() string { return string(t.Kind) + "/" + t.ID }
 
 type Sample struct {
-	Instance   string
-	At         time.Time
-	Body       json.RawMessage
-	Worker     *worker.Stats
-	Ingress    uint64
-	Rejected   uint64
-	Received   time.Time
-	WithTiming map[string]bool
+	Instance                        string
+	At                              time.Time
+	Body                            json.RawMessage
+	Worker                          *worker.Stats
+	Ingress                         uint64
+	LocalRejected, UpstreamRejected uint64
+	LBErrors                        uint64
+	Received                        time.Time
+	WithTiming                      map[string]bool
 }
 
 type Metrics struct {
@@ -60,18 +61,22 @@ type Metrics struct {
 
 // Counts are deltas, never samples of rates. Only window summaries are serialized.
 type Counts struct {
+	Decisions  int64 `json:"decisions"`
 	Executions int64 `json:"executions"`
 	Errors     int64 `json:"errors"`
+	Drops      int64 `json:"drops"`
 	Cold       int64 `json:"cold"`
 	Warm       int64 `json:"warm"`
 	Evaluated  int64 `json:"evaluated"`
 	Violations int64 `json:"violations"`
 }
 type Quality struct {
+	Window float64 `json:"window_seconds"`
 	Counts
 	Seconds   float64  `json:"seconds"`
 	Partial   bool     `json:"partial"`
 	Failure   *float64 `json:"failure_ratio"`
+	Drop      *float64 `json:"drop_ratio"`
 	ColdStart *float64 `json:"cold_ratio"`
 	SLO       *float64 `json:"violation_ratio"`
 }
@@ -92,10 +97,13 @@ type Rates struct {
 type Point struct {
 	At time.Time `json:"at"`
 	Metrics
-	Rates    *Rates    `json:"rates"`
-	Ingress  *float64  `json:"ingress"`
-	Rejected *float64  `json:"rejections,omitempty"`
-	Sources  *Coverage `json:"coverage,omitempty"`
+	Rates            *Rates    `json:"rates"`
+	Ingress          *float64  `json:"ingress"`
+	LocalRejected    *float64  `json:"local_rejections,omitempty"`
+	UpstreamRejected *float64  `json:"upstream_rejections,omitempty"`
+	Rejected         *float64  `json:"rejections,omitempty"`
+	LBErrors         *float64  `json:"lb_errors,omitempty"`
+	Sources          *Coverage `json:"coverage,omitempty"`
 }
 
 type Component struct {
@@ -137,7 +145,15 @@ type Event struct {
 	State string    `json:"state"`
 }
 
+type Round struct {
+	Duration float64 `json:"round_duration_seconds"`
+	Overrun  bool    `json:"round_overrun"`
+	Targets  int     `json:"targets_total"`
+	Failed   int     `json:"targets_failed"`
+}
 type View struct {
+	Instance    string      `json:"instance_id"`
+	Round       Round       `json:"collection"`
 	Area        string      `json:"area"`
 	Revision    uint64      `json:"revision"`
 	DiscoveryOK bool        `json:"discovery_ok"`
@@ -166,7 +182,9 @@ type FunctionPoint struct {
 
 func (c *Counts) Add(d Counts) {
 	c.Executions += d.Executions
+	c.Decisions += d.Decisions
 	c.Errors += d.Errors
+	c.Drops += d.Drops
 	c.Cold += d.Cold
 	c.Warm += d.Warm
 	c.Evaluated += d.Evaluated

@@ -22,21 +22,27 @@ type Coverage = {
   ingress_reporting?: number
 }
 type Quality = {
+  window_seconds: number
+  decisions: number
   seconds: number
   partial: boolean
   executions: number
   errors: number
+  drops: number
   cold: number
   warm: number
   evaluated: number
   violations: number
   failure_ratio: number | null
+  drop_ratio: number | null
   cold_ratio: number | null
   violation_ratio: number | null
 }
 export type Point = {
   coverage?: Coverage
-  rejections?: number
+  local_rejections?: number
+  upstream_rejections?: number
+  lb_errors?: number
   memory_busy_mb?: number
   memory_warm_mb?: number
   memory_free_mb?: number
@@ -71,6 +77,13 @@ export type Member = Point & {
 }
 export type Activity = { time: string; component: string; state: string }
 export type View = {
+  instance_id: string
+  collection: {
+    round_duration_seconds: number
+    round_overrun: boolean
+    targets_total: number
+    targets_failed: number
+  }
   area: string
   revision: number
   interval_seconds: number
@@ -137,6 +150,7 @@ type Stats = {
   resource_usage?: { stale: boolean; memory?: { used_bytes: number; total_bytes: number } }
 }
 export type Detail = {
+  instance_id: string
   revision: number
   component: Member
   history: Point[]

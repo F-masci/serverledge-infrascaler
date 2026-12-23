@@ -79,21 +79,10 @@ func run() error {
 		Parallel: *parallel,
 		Interval: *interval,
 		Client:   h,
+		OnRound:  db.Publish,
 	}
 	go reg.Run(ctx, db.Reconcile)
 	go pool.Run(ctx)
-	go func() {
-		ticker := time.NewTicker(*interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-ticker.C:
-				db.Publish(now.UTC())
-			}
-		}
-	}()
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true

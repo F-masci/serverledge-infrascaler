@@ -7,7 +7,8 @@ import { fmt, ratio, type Point } from './data'
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const teal = '#008679',
   blue = '#5377df',
-  orange = '#c05c22'
+  orange = '#c05c22',
+  purple = '#7c4dff'
 type Series = [string, string, (p: Point) => number | null | undefined]
 const plots: Record<string, Series[]> = {
   Throughput: [
@@ -17,17 +18,19 @@ const plots: Record<string, Series[]> = {
   ],
   'Failures and rejections': [
     ['Local failures', orange, (p) => p.rates?.errors],
-    ['Drops', teal, (p) => p.rates?.drops],
-    ['LB rejections', blue, (p) => p.rejections],
+    ['Worker drops', teal, (p) => p.rates?.drops],
+    ['LB local rejections', blue, (p) => p.local_rejections],
+    ['LB upstream 429', '#bd4279', (p) => p.upstream_rejections],
+    ['LB proxy errors', purple, (p) => p.lb_errors],
   ],
   CPU: [
     ['Allocated', teal, (p) => ratio(p.cpu_allocated, p.cpu_total)],
     ['Host CPU', blue, (p) => (p.cpu_usage == null ? null : p.cpu_usage * 100)],
   ],
   Memory: [
-    ['Busy', teal, (p) => ratio(p.memory_busy_mb ?? 0, p.memory_total_mb)],
-    ['Warm', orange, (p) => ratio(p.memory_warm_mb ?? 0, p.memory_total_mb)],
-    ['Host memory', blue, (p) => ratio(p.host_used_bytes ?? 0, p.host_total_bytes ?? 0)],
+    ['Busy (alloc.)', teal, (p) => ratio(p.memory_busy_mb ?? 0, p.memory_total_mb)],
+    ['Warm (stacked)', orange, (p) => ratio(p.memory_warm_mb ?? 0, p.memory_total_mb)],
+    ['Host RAM', blue, (p) => ratio(p.host_used_bytes ?? 0, p.host_total_bytes ?? 0)],
   ],
 }
 export function Chart({ points, kind, interval }: { points: Point[]; kind: string; interval: number }) {
@@ -36,17 +39,21 @@ export function Chart({ points, kind, interval }: { points: Point[]; kind: strin
   const resources = kind === 'Memory' || kind === 'CPU'
   const unit = resources ? '%' : ' /s'
   const lb = points.some((p) => p.coverage?.balancers)
-  const series = plots[kind].filter(([name]) => lb || !name.startsWith('LB'))
+  const series = plots[kind].filter(([name, , read]) =>
+    name.startsWith('Host') ? points.some((p) => read(p) != null) : lb || !name.startsWith('LB'),
+  )
   const has = series.some(([, , read]) => points.some((p) => read(p) != null))
   function partial(p: Point) {
     const c = p.coverage
     if (!c) return false
     if (!resources)
       return c.reporting_rates < c.workers || (c.ingress_reporting ?? 0) < (c.balancers ?? 0)
-    return (
-      c.online < c.workers || (kind === 'Memory' ? (c.memory_reporting ?? 0) : c.measured) < c.workers
-    )
+    const hostReporting = kind === 'Memory' ? (c.memory_reporting ?? 0) : c.measured
+    return c.online < c.workers || (hostReporting > 0 && hostReporting < c.online)
   }
+  const latest = points.at(-1)
+  const hostMissing =
+    resources && latest && (kind === 'Memory' ? !latest.host_total_bytes : latest.cpu_usage == null)
   useEffect(() => {
     const c = (chart.current = init(ref.current!))
     c.group = 'live'
@@ -81,6 +88,13 @@ export function Chart({ points, kind, interval }: { points: Point[]; kind: strin
                 (r) => r.seriesName + '  ' + (r.value[1] == null ? '—' : fmt(r.value[1], 3) + unit),
               ),
             ]
+            if (kind === 'Memory') {
+              const busy = rows.find((r) => r.seriesName === 'Busy (alloc.)')?.value[1]
+              const warm = rows.find((r) => r.seriesName === 'Warm (stacked)')?.value[1]
+              if (busy != null && warm != null) {
+                lines.push('Allocated total  ' + fmt(busy + warm, 3) + unit)
+              }
+            }
             if (c) {
               lines.push(
                 resources
@@ -116,7 +130,7 @@ export function Chart({ points, kind, interval }: { points: Point[]; kind: strin
           splitLine: { lineStyle: { color: '#edf1f4' } },
         },
         series: series.map(([name, color, read]) => {
-          const stack = kind === 'Memory' && name !== 'Host memory'
+          const stack = kind === 'Memory' && name !== 'Host RAM'
           const data = []
           for (let i = 0; i < points.length; i++) {
             if (i && times[i] - times[i - 1] > interval * 1500)
@@ -148,7 +162,8 @@ export function Chart({ points, kind, interval }: { points: Point[]; kind: strin
       <div className="heading">
         <h2>{kind}</h2>
         <small>
-          {points.some(partial) ? 'Partial coverage · ' : ''}
+          {latest && partial(latest) ? 'Partial coverage · ' : ''}
+          {hostMissing ? 'Host unavailable · ' : ''}
           {unit}
         </small>
       </div>

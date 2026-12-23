@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lithammer/shortuuid"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/aggregation"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/model"
 	"github.com/serverledge-faas/serverledge/internal/stats/window"
@@ -24,6 +25,8 @@ type member struct {
 }
 
 type Store struct {
+	instance        string
+	round           model.Round
 	mu              sync.RWMutex
 	area            string
 	interval, stale time.Duration
@@ -41,7 +44,7 @@ type Store struct {
 }
 
 func New(area string, interval, stale time.Duration, limit int) *Store {
-	return &Store{area: area, interval: interval, stale: stale, limit: limit,
+	return &Store{instance: shortuuid.New(), area: area, interval: interval, stale: stale, limit: limit,
 		FunctionLimit: 128, series: make(map[string]*series),
 		entries: make(map[string]*member), changed: make(chan struct{}),
 	}
@@ -129,7 +132,8 @@ func (s *Store) commit(m *member) {
 	m.pending = nil
 	m.attempt = time.Time{}
 	m.Span = 0
-	m.Rates, m.Ingress, m.Rejected = nil, nil, nil
+	m.LocalRejected, m.UpstreamRejected = nil, nil
+	m.Rates, m.Ingress, m.Rejected, m.LBErrors = nil, nil, nil, nil
 	m.functions = nil
 	if at.IsZero() {
 		return
@@ -170,7 +174,8 @@ func (s *Store) commit(m *member) {
 		}
 		m.Point, m.functions = aggregation.Measure(prev, sample)
 		if t.Kind != model.LB {
-			m.Ingress, m.Rejected = nil, nil
+			m.Ingress, m.Rejected, m.LBErrors = nil, nil, nil
+			m.LocalRejected, m.UpstreamRejected = nil, nil
 		}
 		m.last = sample
 		m.Success = &received
@@ -191,13 +196,15 @@ func (s *Store) components() []model.Component {
 	return list
 }
 
-// Publish samples gauges once per tick, independent of HTTP clients.
-func (s *Store) Publish(now time.Time) {
+// Publish commits one completed collection round, independent of HTTP clients.
+func (s *Store) Publish(now time.Time, round model.Round) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !now.After(s.published) {
 		return
 	}
+	previous := s.published
+	s.round = round
 	s.published = now
 	for k, m := range s.entries {
 		s.commit(m)
@@ -219,6 +226,7 @@ func (s *Store) Publish(now time.Time) {
 	bucket := qualityBucket{at: now, partial: z.Reporting < z.Workers}
 	if z.Rates != nil {
 		bucket.counts = z.Rates.Delta
+		bucket.start = previous
 	}
 	s.quality.Add(bucket, int(time.Minute/s.interval)+1)
 	s.recordFunctions(now)
@@ -232,7 +240,7 @@ func (s *Store) View() model.View {
 		at = time.Now().UTC()
 	}
 	quality := s.recentQuality(at)
-	v := model.View{
+	v := model.View{Instance: s.instance, Round: s.round,
 		Retention:   s.interval.Seconds() * float64(s.limit),
 		Area:        s.area,
 		Revision:    s.revision,
@@ -251,6 +259,7 @@ func (s *Store) View() model.View {
 }
 
 type Detail struct {
+	Instance  string          `json:"instance_id"`
 	Revision  uint64          `json:"revision"`
 	Component model.Component `json:"component"`
 	Snapshot  json.RawMessage `json:"snapshot"`
@@ -264,7 +273,7 @@ func (s *Store) Detail(key string) (Detail, bool) {
 	if m == nil {
 		return Detail{}, false
 	}
-	d := Detail{Revision: s.revision, Component: m.Component, History: m.history.Ordered()}
+	d := Detail{Instance: s.instance, Revision: s.revision, Component: m.Component, History: m.history.Ordered()}
 	if m.last != nil {
 		d.Snapshot = m.last.Body
 	}

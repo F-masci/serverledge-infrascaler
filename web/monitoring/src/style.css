@@ -173,6 +173,7 @@ h2,
   letter-spacing: -0.38px;
 }
 .subtitle {
+  flex-wrap: wrap;
   margin-top: 7px;
   color: var(--sub);
   font-size: 12px;

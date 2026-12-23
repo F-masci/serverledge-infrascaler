@@ -32,7 +32,7 @@ function Meter({ v }: { v: number | null }) {
       <div>
         <i
           style={{
-            width: Math.min(100, v ?? 0) + '%',
+            width: Math.max(0, Math.min(100, v ?? 0)) + '%',
             background: v != null && v >= 90 ? '#d88239' : undefined,
           }}
         />
@@ -72,7 +72,7 @@ const columns: ColumnDef<Member>[] = [
   },
   {
     header: 'Exec/s',
-    accessorFn: (m) => (m.state === 'online' ? m.rates?.executions : null),
+    accessorFn: (m) => (m.state === 'online' ? (m.rates?.executions ?? null) : null),
     cell: (i) => fmt(i.getValue<number>()),
   },
   {

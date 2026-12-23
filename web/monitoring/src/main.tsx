@@ -114,6 +114,14 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
     value == null ? '—' : pct(100 * value) + ' · ' + fmt(n) + ' / ' + fmt(total)
   const live = (n: number | undefined) => (z.online ? fmt(n ?? 0) : '—')
   const workers = v.components.filter((m) => m.kind === 'workers')
+  const draining = workers.filter((m) => m.state === 'online' && m.draining).length
+  const unreachable = workers.filter((m) => m.state === 'unreachable').length
+  const workerFoot = [
+    z.status,
+    (z.stale ?? 0) + ' stale',
+    ...(unreachable ? [unreachable + ' unreachable'] : []),
+    ...(draining ? [draining + ' draining'] : []),
+  ].join(' · ')
   return (
     <>
       <div className="metrics">
@@ -122,7 +130,7 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
           label="Workers online"
           value={String(z.online)}
           unit={'/ ' + z.workers}
-          foot={z.status + ' · ' + (z.stale ?? 0) + ' stale'}
+          foot={workerFoot}
         />
         <Metric
           icon={Activity}
@@ -161,9 +169,17 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
       </div>
       <div className="grid3">
         <Facts
-          title={'Outcomes · ' + q.seconds + 's' + (q.partial ? ' · partial' : '')}
+          title={
+            'Outcomes · ' +
+            fmt(q.seconds, 2) +
+            ' / ' +
+            q.window_seconds +
+            's' +
+            (q.partial ? ' · partial' : '')
+          }
           items={{
             Failures: quality(q.failure_ratio, q.errors, q.executions),
+            'Scheduling drops': quality(q.drop_ratio, q.drops, q.decisions),
             'Cold starts': quality(q.cold_ratio, q.cold, q.cold + q.warm),
             'SLO misses': quality(q.violation_ratio, q.violations, q.evaluated),
           }}
@@ -173,12 +189,13 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
           items={{
             'In flight / queued': live(z.in_flight) + ' / ' + live(z.queue),
             'Busy / warm containers': live(z.busy) + ' / ' + live(z.warm),
+            'Offloads / s': fmt(r?.offloads),
             ...(z.balancers
               ? {
                   'LB ingress / s':
                     fmt(z.ingress) + ' · ' + (z.ingress_reporting ?? 0) + ' / ' + z.balancers + ' LB',
                 }
-              : { 'Offloads / s': fmt(r?.offloads) }),
+              : {}),
           }}
         />
         <Facts
@@ -196,7 +213,7 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
               (z.memory_reporting ?? 0) +
               '/' +
               z.workers,
-            'Free / available (MB)': live(z.memory_free_mb) + ' / ' + live(z.memory_available_mb),
+            'Free / available (MiB)': live(z.memory_free_mb) + ' / ' + live(z.memory_available_mb),
           }}
         />
       </div>
@@ -342,7 +359,11 @@ function App() {
               {v && (
                 <>
                   <span>Updated {clock(v.zone.at)}</span>
-                  <span>Every {v.interval_seconds}s</span>
+                  <span>Interval {v.interval_seconds}s</span>
+                  <span>
+                    Poll {fmt(v.collection.round_duration_seconds * 1000, 0)} ms ·{' '}
+                    {v.collection.targets_total} targets · {v.collection.targets_failed} failed
+                  </span>
                 </>
               )}
             </div>
@@ -370,6 +391,11 @@ function App() {
             </button>
           </div>
         </div>
+        {v?.collection.round_overrun && (
+          <div className="notice">
+            Collection exceeded the polling interval. Updates may be delayed.
+          </div>
+        )}
         {v && !v.discovery_ok && (
           <div className="notice">
             <Database size={16} /> Registry unavailable. Showing the last known inventory.
@@ -381,7 +407,8 @@ function App() {
           <DetailView
             interval={v.interval_seconds}
             paused={paused}
-            key={id}
+            key={v.instance_id + ':' + id}
+            instance={v.instance_id}
             id={id}
             revision={v.revision}
             minutes={minutes}

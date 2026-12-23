@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/monitoring/model"
@@ -23,6 +24,7 @@ type Collector struct {
 	Interval time.Duration
 	Parallel int
 	Store    *store.Store
+	OnRound  func(time.Time, model.Round)
 }
 
 func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, string) {
@@ -93,12 +95,17 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 				Local  uint64 `json:"local_total"`
 				Worker uint64 `json:"worker_total"`
 			} `json:"rejections"`
+			Errors struct {
+				Proxy uint64 `json:"proxy_total"`
+			} `json:"errors"`
 		}
 		if json.Unmarshal(header.Stats, &stats) != nil || stats.Traffic == nil || stats.Traffic.ReceivedTotal < 0 {
 			return nil, "invalid traffic"
 		}
 		result.Ingress = uint64(stats.Traffic.ReceivedTotal)
-		result.Rejected = stats.Rejections.Local + stats.Rejections.Worker
+		result.LocalRejected, result.UpstreamRejected = stats.Rejections.Local, stats.Rejections.Worker
+		// Connection failures and timeouts are subsets of proxy_total.
+		result.LBErrors = stats.Errors.Proxy
 	case model.IC:
 		var stats struct {
 			Pool *ic.Pool `json:"pool"`
@@ -115,6 +122,7 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 func (c Collector) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	var pending sync.WaitGroup
+	var failed atomic.Int64
 	jobs := make(chan model.Target)
 	for i := 0; i < c.Parallel; i++ {
 		wg.Add(1)
@@ -123,6 +131,9 @@ func (c Collector) Run(ctx context.Context) {
 			for t := range jobs {
 				at := time.Now().UTC()
 				sample, reason := c.Fetch(ctx, t)
+				if sample == nil {
+					failed.Add(1)
+				}
 				if ctx.Err() == nil {
 					c.Store.Apply(t, at, sample, reason)
 				}
@@ -134,6 +145,7 @@ func (c Collector) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.Interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		start := time.Now()
 		targets := c.Store.Targets()
 		for i, t := range targets {
 			if i > 0 {
@@ -151,6 +163,11 @@ func (c Collector) Run(ctx context.Context) {
 			}
 		}
 		pending.Wait()
+		if c.OnRound != nil && ctx.Err() == nil {
+			end := time.Now()
+			elapsed := end.Sub(start)
+			c.OnRound(end.UTC(), model.Round{Duration: elapsed.Seconds(), Overrun: elapsed > c.Interval, Targets: len(targets), Failed: int(failed.Swap(0))})
+		}
 		select {
 		case <-ctx.Done():
 			return

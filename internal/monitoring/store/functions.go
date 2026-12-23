@@ -71,11 +71,11 @@ func (s *Store) recordFunctions(now time.Time) {
 		w := s.series[f.Name]
 		if w == nil {
 			active := f.Executions != nil && *f.Executions > 0
-			if !active && f.Executions != nil {
+			if !active {
 				continue
 			}
 			if len(s.series) >= s.FunctionLimit {
-				if !active || allActive {
+				if allActive {
 					continue
 				}
 				oldest := now
