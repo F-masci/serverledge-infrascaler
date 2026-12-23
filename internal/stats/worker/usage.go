@@ -62,6 +62,7 @@ type ResourceUsage struct {
 	Errors, DockerReads      int
 }
 
+// A host reading expires after two sampling periods.
 func (u *ResourceUsage) Stale(now time.Time) bool {
 	return u == nil || now.Sub(u.SampledAt) > 2*u.Interval
 }

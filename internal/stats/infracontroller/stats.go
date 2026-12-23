@@ -53,6 +53,7 @@ type Snapshot struct {
 	Timings  map[string]window.Ring[time.Duration]
 }
 
+// Detach the controller counters and windows before computing HTTP summaries.
 func (r *Registry) Snapshot() Snapshot {
 	s := Snapshot{
 		Counters: r.Counters,
@@ -70,6 +71,7 @@ func (r *Registry) Snapshot() Snapshot {
 	return s
 }
 
+// Keep the last control observation and its collection time.
 func (r *Registry) Observe(o Observation) {
 	r.ObserveCount++
 	if !o.At.Before(r.Observation.At) {
@@ -78,6 +80,7 @@ func (r *Registry) Observe(o Observation) {
 	r.Record("observe", o.Duration)
 }
 
+// Group failures by controller reason.
 func (r *Registry) Failure(category string) {
 	if r.failures == nil {
 		r.failures = make(map[string]int64)
@@ -96,6 +99,7 @@ func (r *Registry) Record(stage string, d time.Duration) {
 	r.timings[stage] = w
 }
 
+// Count a flavor selection before provisioning completes.
 func (r *Registry) Select(name string) {
 	if r.flavors == nil {
 		r.flavors = make(map[string]Flavor)
@@ -105,6 +109,7 @@ func (r *Registry) Select(name string) {
 	r.flavors[name] = f
 }
 
+// Distinguish a fresh boot from a resume when the node reaches readiness.
 func (r *Registry) ScaleOut(name string, elapsed time.Duration, resume, success bool) {
 	f := r.flavors[name]
 	switch {

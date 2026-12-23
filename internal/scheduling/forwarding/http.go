@@ -57,6 +57,9 @@ func Send(r *function.Request, host string, async bool) (*function.ExecutionRepo
 	now := time.Now()
 	worker.Default.RecordForwarding(key, now.Sub(sent))
 	report := &response.ExecutionReport
+	// ResponseTime includes sender scheduling. OffloadLatency is the round
+	// trip minus remote InitTime and Duration. It also includes remote overhead,
+	// serialization and transport, so it is not a network latency measurement.
 	report.ResponseTime = now.Sub(r.Arrival).Seconds()
 	report.OffloadLatency = now.Sub(sent).Seconds() - report.Duration - report.InitTime
 	return report, nil

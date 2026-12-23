@@ -13,6 +13,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/monitoring/store"
 )
 
+// Serve read-only zone views and notify browsers of new revisions over SSE.
 func Routes(ctx context.Context, e *echo.Echo, s *store.Store) {
 	e.GET("/healthz", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
 	g := e.Group("/api/v1", func(next echo.HandlerFunc) echo.HandlerFunc {

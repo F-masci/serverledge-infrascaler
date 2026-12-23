@@ -20,6 +20,7 @@ export type Coverage = {
   stale?: number
   balancers?: number
   ingress_reporting?: number
+  outcomes_reporting?: number
 }
 type Quality = {
   window_seconds: number

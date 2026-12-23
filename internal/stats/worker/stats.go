@@ -8,21 +8,16 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
-// Store collects process-wide events. Create an isolated instance with NewStore.
+// Store collects events for one worker process.
 type Store struct {
-	usage                                       atomic.Pointer[ResourceUsage]
-	history                                     invocationHistory
-	registry                                    functionRegistry
-	series                                      *series
-	details                                     atomic.Bool
-	httpReceived, httpAdmitted, drainRejections atomic.Int64
-	syncSubmissions, asyncSubmissions           atomic.Int64
-	invocationsOK                               atomic.Int64
-	invocationsFail                             atomic.Int64
-	warmStarts                                  atomic.Int64
-	coldStarts                                  atomic.Int64
-	scheduler                                   schedulerCounters
-	sloMet, sloViolated                         atomic.Int64
+	usage                             atomic.Pointer[ResourceUsage]
+	history                           invocationHistory
+	registry                          functionRegistry
+	series                            *series
+	details                           atomic.Bool
+	httpAdmitted, drainRejections     atomic.Int64
+	syncSubmissions, asyncSubmissions atomic.Int64
+	scheduler                         schedulerCounters
 }
 
 var Default = NewStore()
@@ -32,17 +27,17 @@ const (
 	DefaultMaxFunctions = 64
 )
 
+// Use the default sample window and function limit.
 func NewStore() *Store {
 	return NewStoreWithWindows(DefaultWindowSize, DefaultMaxFunctions)
 }
 
+// Bound per-function samples and retain a shorter history for container lifecycles.
 func NewStoreWithWindows(size, maxFunctions int) *Store {
 	if size <= 0 || maxFunctions <= 0 {
 		panic("timing window size and function limit must be positive")
 	}
-	// Four compact local windows save 28 bytes per configured slot.
-	// Lifecycle samples use 56 bytes every four slots, including a separate
-	// global window that survives function eviction.
+	// The global lifecycle window survives eviction of a function.
 	return &Store{series: newSeries(), registry: functionRegistry{
 		size:      size,
 		limit:     maxFunctions,
@@ -53,7 +48,6 @@ func NewStoreWithWindows(size, maxFunctions int) *Store {
 
 // RecordHTTPAdmission counts /invoke attempts before function and payload validation.
 func (s *Store) RecordHTTPAdmission(admitted bool) {
-	s.httpReceived.Add(1)
 	if admitted {
 		s.httpAdmitted.Add(1)
 	} else {
@@ -70,20 +64,6 @@ func (s *Store) RecordSubmission(function string, async bool) {
 		s.asyncSubmissions.Add(1)
 	} else {
 		s.syncSubmissions.Add(1)
-	}
-}
-
-// recordInvocation updates live invocation and warm/cold start counters.
-func (s *Store) recordInvocation(warm bool, succeeded bool) {
-	if succeeded {
-		s.invocationsOK.Add(1)
-	} else {
-		s.invocationsFail.Add(1)
-	}
-	if warm {
-		s.warmStarts.Add(1)
-	} else {
-		s.coldStarts.Add(1)
 	}
 }
 
@@ -125,23 +105,27 @@ type Resources struct {
 	TotalMemMB, BusyMemMB, WarmMemMB int64
 }
 
+// Include warm containers whose memory can be reclaimed.
 func (r Resources) AvailableMemory() int64 { return r.TotalMemMB - r.BusyMemMB }
-func (r Resources) FreeMemory() int64      { return r.AvailableMemory() - r.WarmMemMB }
+
+// Exclude both running and idle containers.
+func (r Resources) FreeMemory() int64 { return r.AvailableMemory() - r.WarmMemMB }
+
+// Report the remaining scheduler budget in cores.
 func (r Resources) AvailableCPUs() float64 { return r.TotalCPUs - r.UsedCPUs }
 
-func (s *Store) Admission(draining bool, active int64) Admission {
-	return Admission{
-		HTTPReceived: s.httpReceived.Load(), HTTPAdmitted: s.httpAdmitted.Load(),
-		DrainRejections: s.drainRejections.Load(), Draining: draining, InFlight: active,
-	}
+// admission derives the total from the two disjoint admission outcomes.
+// InFlight is sampled separately and includes work admitted before validation.
+func (s *Store) admission(draining bool, active int64) Admission {
+	admitted, rejected := s.httpAdmitted.Load(), s.drainRejections.Load()
+	return Admission{HTTPReceived: admitted + rejected, HTTPAdmitted: admitted, DrainRejections: rejected, Draining: draining, InFlight: active}
 }
 
+// Executions reads the outcome, start type and SLO of each completion together.
 func (s *Store) Executions() Executions {
-	return Executions{
-		SLOMet: s.sloMet.Load(), SLOViolated: s.sloViolated.Load(),
-		InvocationsOK: s.invocationsOK.Load(), InvocationsFail: s.invocationsFail.Load(),
-		WarmStarts: s.warmStarts.Load(), ColdStarts: s.coldStarts.Load(),
-	}
+	s.registry.mu.Lock()
+	defer s.registry.mu.Unlock()
+	return s.registry.executions
 }
 
 // Snapshot takes ownership of a detached pool list.
@@ -159,8 +143,8 @@ func (s *Store) Snapshot(r Resources, pools []PoolSummary, draining bool, inFlig
 	sort.Slice(pools, func(i, j int) bool { return pools[i].Function < pools[j].Function })
 
 	return RuntimeStats{
-		Admission:  s.Admission(draining, inFlight),
-		Scheduling: s.Scheduling(),
+		Admission:  s.admission(draining, inFlight),
+		Scheduling: s.scheduling(),
 		Executions: s.Executions(),
 		Resources:  r,
 		Containers: Containers{BusyContainers: busyTotal, WarmContainers: warmTotal, Pools: pools},

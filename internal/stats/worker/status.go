@@ -12,12 +12,10 @@ type Offloading struct {
 	Coordinates    vivaldi.Coordinate
 }
 
+// Read the admission policy and the latest network coordinates.
 func OffloadingState(coordinates *vivaldi.Client) Offloading {
 	status := Offloading{AcceptsOffload: config.CanAcceptOffload()}
-	// VivaldiClient is only initialized by peer.StartMonitoring().
-	// Guard against nil to avoid a nil-pointer panic if /status is queried
-	// before monitoring starts or in isolated unit tests (falling back to
-	// the zero-value coordinate).
+	// Coordinates are unavailable until peer monitoring starts.
 	if coordinates != nil {
 		status.Coordinates = *coordinates.GetCoordinate()
 	}

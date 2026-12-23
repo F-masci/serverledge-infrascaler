@@ -8,6 +8,7 @@ type Command struct {
 	Requested, Scheduled, Succeeded, Failed int
 }
 
+// Count a command once and track requested and scheduled node operations separately.
 func (r *Registry) Accept(c Command) {
 	r.LastAction, r.LastActionAt = c.Action, c.Started
 	r.Requested += int64(c.Requested)

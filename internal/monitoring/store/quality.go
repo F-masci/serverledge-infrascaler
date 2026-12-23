@@ -6,6 +6,8 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/monitoring/model"
 )
 
+const qualityWindow = time.Minute
+
 type qualityBucket struct {
 	start, at time.Time
 	counts    model.Counts
@@ -15,11 +17,11 @@ type qualityBucket struct {
 // Count each observed delta once, by publication time. A quiet interval
 // contributes zero observations rather than a zero-valued percentage.
 func (s *Store) recentQuality(now time.Time) model.Quality {
-	q := model.Quality{Window: time.Minute.Seconds()}
-	cutoff := now.Add(-time.Minute)
+	q := model.Quality{Window: qualityWindow.Seconds()}
+	cutoff := now.Add(-qualityWindow)
 	var observed time.Duration
 	for _, b := range s.quality.Values() {
-		if now.Sub(b.at) >= time.Minute {
+		if !b.at.After(cutoff) {
 			continue
 		}
 		// Only intervals with valid worker deltas contribute duration.
@@ -34,7 +36,7 @@ func (s *Store) recentQuality(now time.Time) model.Quality {
 		q.Partial = q.Partial || b.partial
 	}
 	q.Seconds = observed.Seconds()
-	if observed < time.Minute {
+	if observed < qualityWindow {
 		q.Partial = true
 	}
 	ratio := func(n, d int64) *float64 {

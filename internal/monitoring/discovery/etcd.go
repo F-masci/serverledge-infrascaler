@@ -14,6 +14,7 @@ import (
 	client "go.etcd.io/etcd/client/v3"
 )
 
+// Resolve a registry entry to its monitoring address. Controllers advertise a separate HTTP port.
 func Parse(area, key string, payload []byte) (model.Target, bool) {
 	rest, ok := strings.CutPrefix(key, "registry/"+area+"/")
 	parts := strings.Split(rest, "/")

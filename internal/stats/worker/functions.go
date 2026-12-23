@@ -25,6 +25,7 @@ type functionEntry struct {
 }
 
 type functionRegistry struct {
+	executions            Executions
 	mu                    sync.Mutex
 	size, limit, lifeSize int
 	generation            uint64
@@ -48,9 +49,27 @@ func (t *functionRegistry) touch(name string) *functionEntry {
 	return f
 }
 
+// Commit the process totals and the function outcome under one lock.
+// A reader cannot see a completion without its corresponding start type.
 func (t *functionRegistry) recordExecution(e Execution, outcome sloOutcome) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if e.Success {
+		t.executions.InvocationsOK++
+	} else {
+		t.executions.InvocationsFail++
+	}
+	if e.Warm {
+		t.executions.WarmStarts++
+	} else {
+		t.executions.ColdStarts++
+	}
+	switch outcome {
+	case sloMet:
+		t.executions.SLOMet++
+	case sloViolated:
+		t.executions.SLOViolated++
+	}
 	f := t.touch(e.Function)
 	if e.Profile != nil {
 		f.profile.record(e, t.size)

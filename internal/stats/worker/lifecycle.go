@@ -20,6 +20,7 @@ const (
 	NodeShutdown     RemovalReason = "node_shutdown"
 )
 
+// Count the containers requested before any creation attempt.
 func (s *Store) RecordPrewarm(name string, count int64) {
 	if count <= 0 {
 		return
@@ -27,6 +28,7 @@ func (s *Store) RecordPrewarm(name string, count int64) {
 	s.registry.updateContainers(name, func(c *containerSeries, _ int) { c.PrewarmRequested += uint64(count) })
 }
 
+// Measure creation up to readiness. A prewarmed container starts idle.
 func (s *Store) RecordCreation(name string, prewarm bool, started, ready time.Time, success bool) Lifecycle {
 	s.registry.updateContainers(name, func(c *containerSeries, n int) {
 		if !success {

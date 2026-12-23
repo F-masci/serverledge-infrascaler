@@ -8,11 +8,11 @@ import (
 	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
 
+// Serialize local execution and sender round-trip windows in a stable order.
 func setTimings(v *contract.Stats, registry *worker.RegistrySnapshot) {
 	local := registry.Local
 	v.Local = make([]contract.Local, 0, len(local))
 	for key, t := range local {
-		q := t.ResponseQuantiles
 		v.Local = append(v.Local, contract.Local{
 			Function: key.Function, Async: key.Async, Warm: key.Warm,
 			Response: shared.Seconds(t.Response), Dispatch: shared.Seconds(t.Dispatch),
@@ -20,7 +20,7 @@ func setTimings(v *contract.Stats, registry *worker.RegistrySnapshot) {
 			Execution:         shared.Seconds(t.Execution),
 			RetryBackoff:      shared.Seconds(t.RetryBackoff),
 			Overhead:          shared.Seconds(t.Overhead),
-			ResponseQuantiles: shared.Quantiles(q),
+			ResponseQuantiles: shared.Quantiles(t.ResponseQuantiles),
 			SLOEvaluated:      t.SLOMet + t.SLOViolated, SLOMet: t.SLOMet, SLOViolated: t.SLOViolated,
 		})
 	}

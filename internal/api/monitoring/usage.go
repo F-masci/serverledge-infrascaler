@@ -8,6 +8,7 @@ import (
 	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
 
+// Report a missing reading as null when containers exist but none were measured.
 func buildPoolMemory(p worker.PoolMemory) contract.PoolMemory {
 	group := func(m worker.MemoryUsage) contract.MemoryGroup {
 		v := contract.MemoryGroup{Containers: m.Containers, Measured: m.Measured}
@@ -15,14 +16,14 @@ func buildPoolMemory(p worker.PoolMemory) contract.PoolMemory {
 			v.Bytes = &m.Bytes
 		}
 		if m.Measured > 0 {
-			at := m.Oldest.UTC()
-			v.Oldest = &at
+			v.Oldest = shared.Timestamp(m.Oldest)
 		}
 		return v
 	}
 	return contract.PoolMemory{Busy: group(p.Busy), Warm: group(p.Warm)}
 }
 
+// Expose the most recent background sample without reading the host on the HTTP path.
 func buildUsage(u *worker.ResourceUsage) *contract.Usage {
 	if u == nil {
 		return nil
@@ -43,7 +44,7 @@ func buildUsage(u *worker.ResourceUsage) *contract.Usage {
 			IOWait:          c.IOWait,
 		}
 	}
-	if m := u.Memory; u.MemoryAvailable {
+	if m := u.Memory; u.MemoryAvailable && m.TotalBytes > 0 && m.AvailableBytes <= m.TotalBytes {
 		v.Memory = &contract.Memory{
 			Total:     m.TotalBytes,
 			Available: m.AvailableBytes,
@@ -53,6 +54,7 @@ func buildUsage(u *worker.ResourceUsage) *contract.Usage {
 	return v
 }
 
+// Summarize the retained exclusive warm profiles for one function.
 func buildProfile(p worker.ProfileStats) *contract.Profile {
 	if p.Valid == 0 && p.Invalid == 0 {
 		return nil

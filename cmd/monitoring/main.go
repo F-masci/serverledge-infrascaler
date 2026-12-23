@@ -29,6 +29,7 @@ func main() {
 	}
 }
 
+// Validate the polling limits before opening etcd, the collector and the HTTP listener.
 func run() error {
 	area := flag.String("area", "ROME", "registry area")
 	endpoints := flag.String("etcd", "localhost:2379", "comma-separated etcd endpoints")

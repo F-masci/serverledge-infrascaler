@@ -35,18 +35,8 @@ func SetHardwareNotSupported(c echo.Context, functionName string) {
 	setProxyError(c, http.StatusTooManyRequests, message)
 }
 
-// proxyErrorMiddleware is an Echo middleware that intercepts proxy errors set by Next()
-// and converts them into proper HTTP responses before they reach the client.
-//
-// Echo's proxy middleware calls Next() to select a target node. When Next()
-// returns nil (no compatible node available), Echo responds with 502 Bad Gateway by default.
-// To return a more meaningful status code (429 for hardware not supported), Next()
-// stores the desired status and message in the Echo context via setProxyError().
-// This middleware then reads those values and overwrites the response accordingly.
-//
-// The middleware also handles panics that may occur inside the proxy (refused
-// connections): if a proxy error was previously set in the context, the panic is
-// caught and converted into the appropriate HTTP response instead of propagating.
+// proxyErrorMiddleware translates routing refusals into HTTP responses.
+// Recovery runs before accounting so each invocation has a final status.
 func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) (err error) {
 		var request *invocation
@@ -79,10 +69,7 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			}
 		}()
 
-		// Deferred panic recovery: catches any panic that occurs during proxy execution.
-		// If a proxy error was previously set in the context by Next() (via setProxyError),
-		// it is converted into a structured HTTP response.
-		// If no proxy error was set, the panic is re-propagated so it is not silently swallowed.
+		// Only recover a routing refusal that has an explicit status.
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				panicked = true

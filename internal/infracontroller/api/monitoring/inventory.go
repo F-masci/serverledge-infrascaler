@@ -44,12 +44,12 @@ func nodes(s ic.ControllerStats) []map[string]any {
 		row := map[string]any{
 			"node_id":             n.ID,
 			"state":               n.State,
-			"state_since":         timestamp(n.Since),
+			"state_since":         shared.Timestamp(n.Since),
 			"flavor":              n.Flavor,
 			"weight":              n.Weight,
 			"total_cpu":           n.CPUs,
 			"total_memory_mb":     n.Memory,
-			"last_sample_at":      timestamp(n.LastSample),
+			"last_sample_at":      shared.Timestamp(n.LastSample),
 			"poll_failures_total": n.PollFailures,
 		}
 		if !n.LastSample.IsZero() {
@@ -100,7 +100,7 @@ func observation(s ic.ControllerStats) map[string]any {
 	cost := map[string]any{"meter": s.CostMeter, "available": o.CostOK}
 	row := map[string]any{
 		"total":            s.ObserveCount,
-		"last_observed_at": timestamp(o.At),
+		"last_observed_at": shared.Timestamp(o.At),
 		"lb":               lb,
 		"energy":           energy,
 		"cost":             cost,

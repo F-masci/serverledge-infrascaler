@@ -101,6 +101,7 @@ func (c *RuntimeCounters) Snapshot() Traffic {
 	return t
 }
 
+// Count routing refusals before handoff. Upstream HTTP 429 responses are tracked separately.
 func (t Traffic) LocalRejections() int64 {
 	return t.UnknownFunction + t.NoCompatibleRing + t.NoCandidate + t.SelectionFailure + t.WakeTimeouts
 }

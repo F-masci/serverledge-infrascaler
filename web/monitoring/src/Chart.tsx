@@ -63,11 +63,15 @@ export function Chart({
     name.startsWith('Host') ? points.some((p) => read(p) != null) : lb || !name.startsWith('LB'),
   )
   const has = series.some(([, , read]) => points.some((p) => read(p) != null))
+  // An older balancer may report ingress without rejection or proxy counters.
+  function reportingLB(c: Partial<Coverage>) {
+    return (kind === 'Failures and rejections' ? c.outcomes_reporting : c.ingress_reporting) ?? 0
+  }
   function partial(p: Sample) {
     const c = p.coverage
     if (!c) return false
     if (!resources)
-      return c.reporting_rates < c.workers || (c.ingress_reporting ?? 0) < (c.balancers ?? 0)
+      return c.reporting_rates < c.workers || reportingLB(c) < (c.balancers ?? 0)
     const hostReporting = kind === 'Memory' ? (c.memory_reporting ?? 0) : (c.measured ?? 0)
     return (c.online ?? 0) < c.workers || (hostReporting > 0 && hostReporting < (c.online ?? 0))
   }
@@ -130,7 +134,7 @@ export function Chart({
                       c.reporting_rates +
                       '/' +
                       c.workers +
-                      (c.balancers ? ' · LB ' + (c.ingress_reporting ?? 0) + '/' + c.balancers : ''),
+                      (c.balancers ? ' · LB ' + reportingLB(c) + '/' + c.balancers : ''),
               )
             }
             return lines.join('\n')

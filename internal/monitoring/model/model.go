@@ -25,9 +25,11 @@ type Target struct {
 	URL    string `json:"-"`
 }
 
+// Scope an identifier to its component kind within the zone.
 func (t Target) Key() string { return string(t.Kind) + "/" + t.ID }
 
 type Sample struct {
+	MissingOutcomes                 bool
 	Instance                        string
 	At                              time.Time
 	Body                            json.RawMessage
@@ -127,6 +129,7 @@ type Zone struct {
 }
 
 type Coverage struct {
+	OutcomeSources int     `json:"outcomes_reporting,omitempty"`
 	Status         string  `json:"status"`
 	KnownCPUs      float64 `json:"known_cpu,omitempty"`
 	Stale          int     `json:"stale,omitempty"`
@@ -180,6 +183,7 @@ type FunctionPoint struct {
 	Executions *float64  `json:"executions"`
 }
 
+// Merge interval counts before computing ratios, so busy sources retain their weight.
 func (c *Counts) Add(d Counts) {
 	c.Executions += d.Executions
 	c.Decisions += d.Decisions

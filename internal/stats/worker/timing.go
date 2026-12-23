@@ -43,7 +43,7 @@ type ForwardingKey struct {
 	Async    bool
 }
 
-// Parallel rings avoid padding each seven-duration sample to 64 bytes.
+// An execution without a configured target is excluded from the SLO denominator.
 type sloOutcome uint8
 
 const (
@@ -79,6 +79,7 @@ type LocalTimingStats struct {
 	ResponseQuantiles                                                         window.Quantiles
 }
 
+// Pair each local response with its SLO outcome before sorting a copy for quantiles.
 func summarize(samples []LocalTiming, outcomes []sloOutcome) (v LocalTimingStats) {
 	responses := make([]time.Duration, len(samples))
 	for i, x := range samples {
@@ -101,6 +102,7 @@ func summarize(samples []LocalTiming, outcomes []sloOutcome) (v LocalTimingStats
 	return
 }
 
+// Summarize one duration series, including zero-length observations.
 func durations(values []time.Duration) (v window.DurationStats) {
 	for _, x := range values {
 		v.Observe(x)

@@ -16,7 +16,7 @@ const (
 	BRANCH_COUNT        = "branch_count"
 )
 
-// Each Store owns its collectors so tests and independent registries stay isolated.
+// Each worker owns a separate set of Prometheus collectors.
 type series struct {
 	metricCompletions        *prometheus.CounterVec
 	metricColdStarts         *prometheus.CounterVec
@@ -58,6 +58,7 @@ func newSeries() *series {
 	return s
 }
 
+// Return the collectors owned by this worker for registration with Prometheus.
 func (s *Store) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{
 		s.series.metricCompletions, s.series.metricColdStarts,
@@ -79,55 +80,41 @@ type Execution struct {
 	OutputBytes          int
 }
 
+// RecordExecution counts every local completion. Only a successful timed
+// execution with a positive function target contributes to SLO compliance.
 func (s *Store) RecordExecution(e Execution) {
-	s.recordInvocation(e.Warm, e.Success)
 	outcome := noSLO
 	if e.Success && e.Timing.Response > 0 && e.SLOTargetS > 0 {
 		if e.Timing.Response.Seconds() <= e.SLOTargetS {
 			outcome = sloMet
-			s.sloMet.Add(1)
 		} else {
 			outcome = sloViolated
-			s.sloViolated.Add(1)
 		}
 	}
 	s.registry.recordExecution(e, outcome)
 	s.history.add(Invocation{Function: e.Function, Async: e.Async, Warm: e.Warm, Failed: !e.Success, Elapsed: e.Timing.Response, SLOEvaluated: outcome != noSLO, SLOMet: outcome == sloMet})
-	if !e.Success {
+	if !e.Success || !s.details.Load() {
 		return
 	}
-	if !s.details.Load() {
-		return
-	}
-	s.addCompletedInvocation(e.Area, e.Function, !e.Warm)
-	s.addFunctionDurationValue(e.Function, e.Duration)
+	labels := prometheus.Labels{"function": e.Function, "area": e.Area}
+	s.series.metricCompletions.With(labels).Inc()
 	if !e.Warm {
-		s.addFunctionInitTimeValue(e.Function, e.InitTime)
+		s.series.metricColdStarts.With(labels).Inc()
 	}
-	s.addFunctionOutputSizeValue(e.Function, float64(e.OutputBytes))
+	function := prometheus.Labels{"function": e.Function}
+	s.series.metricExecutionTime.With(function).Observe(e.Duration)
+	if !e.Warm {
+		s.series.metricInitializationTime.With(function).Observe(e.InitTime)
+	}
+	s.series.metricOutputSize.With(function).Observe(float64(e.OutputBytes))
 }
 
 // EnableDetails follows the optional per-function metrics configuration.
 func (s *Store) EnableDetails(enabled bool) { s.details.Store(enabled) }
 
+// Count a workflow transition when detailed metrics are enabled.
 func (s *Store) RecordBranch(task, next string) {
 	if s.details.Load() {
 		s.series.metricBranchCount.With(prometheus.Labels{"task": task, "next_task": next}).Inc()
 	}
-}
-
-func (s *Store) addCompletedInvocation(area, funcName string, coldStart bool) {
-	s.series.metricCompletions.With(prometheus.Labels{"function": funcName, "area": area}).Inc()
-	if coldStart {
-		s.series.metricColdStarts.With(prometheus.Labels{"function": funcName, "area": area}).Inc()
-	}
-}
-func (s *Store) addFunctionDurationValue(funcName string, duration float64) {
-	s.series.metricExecutionTime.With(prometheus.Labels{"function": funcName}).Observe(duration)
-}
-func (s *Store) addFunctionInitTimeValue(funcName string, initTime float64) {
-	s.series.metricInitializationTime.With(prometheus.Labels{"function": funcName}).Observe(initTime)
-}
-func (s *Store) addFunctionOutputSizeValue(funcName string, size float64) {
-	s.series.metricOutputSize.With(prometheus.Labels{"function": funcName}).Observe(size)
 }

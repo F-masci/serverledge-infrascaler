@@ -43,13 +43,17 @@ type Store struct {
 	changed         chan struct{}
 }
 
+// Create an empty zone with a fresh revision namespace and bounded histories.
 func New(area string, interval, stale time.Duration, limit int) *Store {
-	return &Store{instance: shortuuid.New(), area: area, interval: interval, stale: stale, limit: limit,
+	return &Store{
+		instance: shortuuid.New(), area: area,
+		interval: interval, stale: stale, limit: limit,
 		FunctionLimit: 128, series: make(map[string]*series),
 		entries: make(map[string]*member), changed: make(chan struct{}),
 	}
 }
 
+// Wake all subscribers after a visible change. The caller holds the write lock.
 func (s *Store) notify() {
 	s.revision++
 	close(s.changed)
@@ -63,10 +67,12 @@ func (s *Store) Changes() (uint64, <-chan struct{}) {
 	return s.revision, s.changed
 }
 
+// Retain the latest membership, health and restart transitions.
 func (s *Store) event(now time.Time, key, state string) {
 	s.events.Add(model.Event{Time: now, Key: key, State: state}, 500)
 }
 
+// Replace membership after a successful registry read. A failed read preserves known targets.
 func (s *Store) Reconcile(targets []model.Target, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,6 +108,7 @@ func (s *Store) Reconcile(targets []model.Target, ok bool) {
 	}
 }
 
+// Return pollable registrations in stable order, excluding nodes without a monitoring port.
 func (s *Store) Targets() []model.Target {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -116,17 +123,21 @@ func (s *Store) Targets() []model.Target {
 }
 
 // Apply stages the latest poll. The dashboard reads only committed revisions.
-// If two polls finish in one tick, the next delta spans both samples.
+// Results for removed or replaced targets cannot update the new registration.
 func (s *Store) Apply(t model.Target, at time.Time, sample *model.Sample, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.entries[t.Key()]
-	if m == nil || m.Target != t || at.Before(m.Discovered) || at.Before(m.attempt) || (m.Attempt != nil && !at.After(*m.Attempt)) {
+	if m == nil || m.Target != t || at.Before(m.Discovered) {
+		return
+	}
+	if at.Before(m.attempt) || (m.Attempt != nil && !at.After(*m.Attempt)) {
 		return
 	}
 	m.pending, m.attempt, m.failure = sample, at, reason
 }
 
+// Consume a poll once. Gauges can outlive a missed round, but a delta cannot be replayed.
 func (s *Store) commit(m *member) {
 	sample, at, reason := m.pending, m.attempt, m.failure
 	m.pending = nil
@@ -166,16 +177,19 @@ func (s *Store) commit(m *member) {
 		prev := m.last
 		if prev != nil {
 			gap := sample.At.Sub(prev.At)
-			if gap <= 0 || gap > 3*s.interval || sample.Instance != prev.Instance || received.Sub(*m.Success) > 3*s.interval {
+			receiptGap := received.Sub(*m.Success)
+			if sample.Instance != prev.Instance || gap <= 0 || gap > 3*s.interval ||
+				receiptGap <= 0 || receiptGap > 3*s.interval {
 				prev = nil
 			} else {
 				m.Span = gap.Seconds()
 			}
 		}
-		m.Point, m.functions = aggregation.Measure(prev, sample)
-		if t.Kind != model.LB {
-			m.Ingress, m.Rejected, m.LBErrors = nil, nil, nil
-			m.LocalRejected, m.UpstreamRejected = nil, nil
+		if t.Kind == model.IC {
+			// Controller snapshots describe the pool. They have no ingress counter.
+			m.Point = model.Point{At: sample.At}
+		} else {
+			m.Point, m.functions = aggregation.Measure(prev, sample)
 		}
 		m.last = sample
 		m.Success = &received
@@ -188,6 +202,7 @@ func (s *Store) commit(m *member) {
 	}
 }
 
+// Copy the current component summaries while the caller holds the store lock.
 func (s *Store) components() []model.Component {
 	list := make([]model.Component, 0, len(s.entries))
 	for _, m := range s.entries {
@@ -223,16 +238,20 @@ func (s *Store) Publish(now time.Time, round model.Round) {
 	coverage := z.Coverage
 	z.Point.Sources = &coverage
 	s.history.Add(z.Point, s.limit)
-	bucket := qualityBucket{at: now, partial: z.Reporting < z.Workers}
+	bucket := qualityBucket{
+		at:      now,
+		partial: !s.healthy || z.Reporting < z.Workers || now.Sub(previous) > qualityWindow,
+	}
 	if z.Rates != nil {
 		bucket.counts = z.Rates.Delta
 		bucket.start = previous
 	}
-	s.quality.Add(bucket, int(time.Minute/s.interval)+1)
+	s.quality.Add(bucket, int(qualityWindow/s.interval)+1)
 	s.recordFunctions(now)
 	s.notify()
 }
 
+// Copy one revision under the read lock, then sort and aggregate the detached summaries.
 func (s *Store) View() model.View {
 	s.mu.RLock()
 	at := s.published
@@ -254,6 +273,7 @@ func (s *Store) View() model.View {
 	sort.Slice(v.Components, func(i, j int) bool { return v.Components[i].Key() < v.Components[j].Key() })
 	slices.Reverse(v.Events)
 	v.Zone = aggregation.Zone(at, v.Components)
+	quality.Partial = quality.Partial || !v.DiscoveryOK
 	v.Zone.Quality = quality
 	return v
 }
@@ -266,6 +286,7 @@ type Detail struct {
 	History   []model.Point   `json:"history"`
 }
 
+// Read the last valid response and the component history from the same revision.
 func (s *Store) Detail(key string) (Detail, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

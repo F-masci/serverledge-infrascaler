@@ -40,14 +40,7 @@ func Handler(c *ic.Controller, id string) http.Handler {
 	return mux
 }
 
-func timestamp(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	utc := t.UTC()
-	return &utc
-}
-
+// Report command and node-operation counts separately. A command can affect several nodes.
 func snapshot(s ic.ControllerStats) contract.Stats {
 	accepted := s.ScaleInAccepted + s.ScaleOutAccepted + s.HoldCount
 	return contract.Stats{
@@ -64,7 +57,7 @@ func snapshot(s ic.ControllerStats) contract.Stats {
 			"can_scale_in":               s.CanScaleIn,
 			"can_scale_out":              s.CanScaleOut,
 			"cooldown_remaining_seconds": s.CooldownRemaining.Seconds(),
-			"last_action":                s.LastAction, "last_action_at": timestamp(s.LastActionAt),
+			"last_action":                s.LastAction, "last_action_at": shared.Timestamp(s.LastActionAt),
 		},
 		Commands: map[string]any{
 			"received_total":   accepted + s.RejectedCount + s.Duplicates,
@@ -108,6 +101,7 @@ func snapshot(s ic.ControllerStats) contract.Stats {
 	}
 }
 
+// Measure active commands up to the sample time and closed commands up to completion.
 func commands(items []stats.Command, now time.Time) []map[string]any {
 	rows := make([]map[string]any, 0, len(items))
 	for _, e := range items {
@@ -123,7 +117,7 @@ func commands(items []stats.Command, now time.Time) []map[string]any {
 			"result":           e.Result,
 			"reason":           e.Reason,
 			"started_at":       e.Started.UTC(),
-			"finished_at":      timestamp(e.Finished),
+			"finished_at":      shared.Timestamp(e.Finished),
 			"duration_seconds": end.Sub(e.Started).Seconds(),
 			"requested":        e.Requested,
 			"scheduled":        e.Scheduled,
@@ -134,6 +128,7 @@ func commands(items []stats.Command, now time.Time) []map[string]any {
 	return rows
 }
 
+// Compute per-stage quantiles on the detached controller windows.
 func timings(s stats.Snapshot) map[string]any {
 	out := map[string]any{"window_size": window.DefaultSize}
 	for stage, w := range s.Timings {

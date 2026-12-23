@@ -14,6 +14,7 @@ type Ring[T any] struct {
 	next   int
 }
 
+// Append until full, then replace the oldest sample.
 func (w *Ring[T]) Add(value T, size int) {
 	if w.values == nil {
 		w.values = make([]T, 0, size)
@@ -37,6 +38,7 @@ func (w Ring[T]) Ordered() []T {
 	return append(out, w.values[:w.next]...)
 }
 
+// Detach the stored samples for a read-only summary outside the owner lock.
 func (w Ring[T]) Clone() Ring[T] {
 	w.values = slices.Clone(w.values)
 	return w
@@ -47,6 +49,7 @@ type DurationStats struct {
 	Sum, Min, Max        time.Duration
 }
 
+// Return the arithmetic mean. A zero count distinguishes an empty series from a zero duration.
 func (d DurationStats) Mean() time.Duration {
 	if d.Count == 0 {
 		return 0
@@ -54,6 +57,7 @@ func (d DurationStats) Mean() time.Duration {
 	return d.Sum / time.Duration(d.Count)
 }
 
+// Include zero durations in the mean and track positive durations separately.
 func (d *DurationStats) Observe(v time.Duration) {
 	if d.Count == 0 || v < d.Min {
 		d.Min = v

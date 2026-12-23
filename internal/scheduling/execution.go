@@ -51,14 +51,17 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 			isWarm,
 		)
 
-	// Record timing and placement for both successful and failed invocations.
-	// This keeps the raw dataset auditable.
+	// Failed attempts also carry a resource profile and placement.
 	r.ResourceProfile = resourceProfile
 	r.KeplerEnergy = keplerEnergyProfile
 	profiling.LogKeplerInvocationEnergyProfile(keplerEnergyProfile)
 
 	r.IsWarmStart = isWarm
 
+	// Response ends before report export, container release and HTTP encoding.
+	// Queue is FIFO residence between arrival and dispatch.
+	// Dispatch + Queue + Preparation = t0 - Arrival.
+	// Execution + RetryBackoff + Overhead = completedAt - t0.
 	completedAt := time.Now()
 	r.timing.Response = completedAt.Sub(r.Arrival)
 	r.timing.Dispatch = r.dispatchedAt.Sub(r.Arrival) - r.timing.Queue
@@ -68,11 +71,11 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	r.timing.RetryBackoff = invocationWait
 	r.timing.Execution = executionWallTime - invocationWait
 	r.timing.Overhead = completedAt.Sub(t0) - executionWallTime
-	r.Duration = executionWallTime.Seconds() - invocationWait.Seconds()
+	r.Duration = r.timing.Execution.Seconds()
 	r.ResponseTime = r.timing.Response.Seconds()
 
-	// Initializing containers may require invocation retries. InitTime is
-	// retained even when cold samples are excluded from warm clustering.
+	// InitTime = Dispatch + Queue + Preparation + RetryBackoff.
+	// QueueingTime, when present, runs from arrival to dequeue and overlaps InitTime.
 	r.InitTime = initTime + invocationWait.Seconds()
 	r.ExecutionArea = node.LocalNode.Area
 	r.ExecutionNode = node.LocalNode.Key

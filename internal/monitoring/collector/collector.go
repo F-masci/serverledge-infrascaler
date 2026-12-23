@@ -12,11 +12,10 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/monitoring/model"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/store"
 	ic "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/infracontroller"
-	"github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/lb"
 	worker "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
 
-const MaxBody = 8 << 20
+const maxBody = 8 << 20
 
 type Collector struct {
 	Area     string
@@ -27,6 +26,7 @@ type Collector struct {
 	OnRound  func(time.Time, model.Round)
 }
 
+// Check identity and schema before retaining the raw response and the fields needed for aggregation.
 func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL, nil)
 	if err != nil {
@@ -46,10 +46,11 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 	if resp.StatusCode != 200 {
 		return nil, http.StatusText(resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
-	if err != nil || len(body) > MaxBody {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(body) > maxBody {
 		return nil, "invalid response size"
 	}
+	received := time.Now().UTC()
 	var header struct {
 		Version  int             `json:"schema_version"`
 		Instance string          `json:"instance_id"`
@@ -58,13 +59,15 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 		ID       string          `json:"node_id"`
 		Stats    json.RawMessage `json:"stats"`
 	}
-	if json.Unmarshal(body, &header) != nil || header.At.IsZero() || header.Instance == "" || header.Area != c.Area || header.ID != t.ID || len(header.Stats) < 2 || header.Stats[0] != '{' {
+	if json.Unmarshal(body, &header) != nil || header.At.IsZero() || header.Instance == "" ||
+		header.Area != c.Area || header.ID != t.ID ||
+		len(header.Stats) < 2 || header.Stats[0] != '{' {
 		return nil, "invalid snapshot"
 	}
 	if header.Version != 1 {
 		return nil, "unsupported"
 	}
-	result := &model.Sample{Received: time.Now().UTC(), Instance: header.Instance, At: header.At, Body: body}
+	result := &model.Sample{Received: received, Instance: header.Instance, At: header.At, Body: body}
 	switch t.Kind {
 	case model.Worker:
 		// Decode only the grouping key for timings. Zero-length arrays skip
@@ -78,11 +81,19 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 			Recent    [0]struct{} `json:"recent"`
 			Forwarded [0]struct{} `json:"forwarding_timings"`
 		}
+		// A missing cumulative counter cannot establish a zero baseline.
+		// JSON leaves the sentinel unchanged for absent fields and nulls.
+		stats.Stats = worker.Stats{
+			InvocationsOK: -1, InvocationsFail: -1, ColdStarts: -1, WarmStarts: -1,
+			LocalDecisions: -1, Offloads: -1, Drops: -1, SLOEvaluated: -1, SLOViolated: -1,
+		}
 		if json.Unmarshal(header.Stats, &stats) != nil || stats.TotalCPUs <= 0 {
 			return nil, "invalid worker stats"
 		}
 		// Keep bulky detail data only in the raw response forwarded by the API.
-		result.WithTiming = make(map[string]bool, len(stats.Local))
+		if len(stats.Local) > 0 {
+			result.WithTiming = make(map[string]bool, len(stats.Local))
+		}
 		for i := range stats.Local {
 			result.WithTiming[stats.Local[i].Function] = true
 		}
@@ -90,22 +101,28 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 		result.Worker = &stats.Stats
 	case model.LB:
 		var stats struct {
-			Traffic    *lb.Traffic `json:"traffic"`
+			Traffic *struct {
+				Received *uint64 `json:"received_total"`
+			} `json:"traffic"`
 			Rejections struct {
-				Local  uint64 `json:"local_total"`
-				Worker uint64 `json:"worker_total"`
+				Local  *uint64 `json:"local_total"`
+				Worker *uint64 `json:"worker_total"`
 			} `json:"rejections"`
 			Errors struct {
-				Proxy uint64 `json:"proxy_total"`
+				Proxy *uint64 `json:"proxy_total"`
 			} `json:"errors"`
 		}
-		if json.Unmarshal(header.Stats, &stats) != nil || stats.Traffic == nil || stats.Traffic.ReceivedTotal < 0 {
+		if json.Unmarshal(header.Stats, &stats) != nil || stats.Traffic == nil || stats.Traffic.Received == nil {
 			return nil, "invalid traffic"
 		}
-		result.Ingress = uint64(stats.Traffic.ReceivedTotal)
-		result.LocalRejected, result.UpstreamRejected = stats.Rejections.Local, stats.Rejections.Worker
-		// Connection failures and timeouts are subsets of proxy_total.
-		result.LBErrors = stats.Errors.Proxy
+		result.Ingress = *stats.Traffic.Received
+		if stats.Rejections.Local != nil && stats.Rejections.Worker != nil && stats.Errors.Proxy != nil {
+			result.LocalRejected, result.UpstreamRejected = *stats.Rejections.Local, *stats.Rejections.Worker
+			// Connection failures and timeouts are subsets of proxy_total.
+			result.LBErrors = *stats.Errors.Proxy
+		} else {
+			result.MissingOutcomes = true
+		}
 	case model.IC:
 		var stats struct {
 			Pool *ic.Pool `json:"pool"`
@@ -113,6 +130,8 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 		if json.Unmarshal(header.Stats, &stats) != nil || stats.Pool == nil {
 			return nil, "invalid pool"
 		}
+	default:
+		return nil, "unknown component"
 	}
 	return result, ""
 }

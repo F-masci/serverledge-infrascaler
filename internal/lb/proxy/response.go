@@ -18,35 +18,22 @@ import (
 func modifyResponse(isAware bool) func(*http.Response) error {
 	return func(res *http.Response) error {
 
-		// Here we read the body, and then we restore it. This is done to avoid a potential race condition:
-		// the main thread of this LB will send the body back to the original user/caller, since it's acting as a
-		// reverse proxy. In the meantime UpdateBandit will try to read the same stream of data to get the
-		// stats about the execution, to update the bandit. Even if the goroutine tries to restore the response after
-		// reading it, chaches are that that won't happen quick eough (and it will not be a reliable solution anyway),
-		// so the solution here is the following:
-		// 1. We read the response body
-		// 2. We extract the fileds needed to update the bandit, and we pass those to UpdateBandit
-		// 3. We restore the response body so that it can be read by the ProxyBalancer in order to send it back to the user.
-		// All of this is because we don't want to call UpdateBandit synchronously, since that would add more
-		// latency for the final user.
+		// The proxy writes the body while the bandit may read the same payload.
+		// Give them independent readers over the immutable bytes.
 		bodyBytes, err := io.ReadAll(res.Body)
 		if err != nil {
 			return err
 		}
 		_ = res.Body.Close()
 
-		res.Body = io.NopCloser(bytes.NewBuffer(bodyBytes)) // reset the body, as discussed earlier
+		res.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
-		// Extract the necessary data for UpdateBandit
 		nodeArch := res.Header.Get("Serverledge-Node-Arch")
 		reqPath := res.Request.URL.Path
 		reqID := res.Request.Header.Get("Serverledge-MAB-Request-ID")
 		machineTag := res.Header.Get("Serverledge-Node-Tag")
 
-		nodeName :=
-			res.Header.Get(
-				"Serverledge-Node-Name",
-			)
+		nodeName := res.Header.Get("Serverledge-Node-Name")
 
 		if isAware {
 			// The decision record must be retrieved before the goroutine is started.
@@ -76,7 +63,9 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 		warmStartStr := res.Header.Get("Serverledge-Warm-Start")
 		latencyCostStr := res.Header.Get("Serverledge-Latency-Cost-S")
 
-		if warmStartStr != "" {
+		if res.StatusCode/100 == 2 && (warmStartStr == "true" || warmStartStr == "false") {
+			// The worker already clipped its penalty at zero. Adding the hold here
+			// charges the full wait even when the worker finished below its SLO.
 			latencyCostS, _ := strconv.ParseFloat(latencyCostStr, 64)
 			if res.Request != nil {
 				if holdStr := res.Request.Header.Get("Serverledge-Hold-Wait-S"); holdStr != "" {

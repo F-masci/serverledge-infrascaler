@@ -5,19 +5,10 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 )
 
+// Register tracks only proxied traffic. Monitoring and control routes
+// bypass both the balancer and its request counters.
 func Register(e *echo.Echo, balancer middleware.ProxyBalancer, isAware bool, skip middleware.Skipper) {
-	// Custom ProxyConfig to process custom headers and update available memory of each targets after they
-	// executed a function.
-	// These headers are set after the execution of the function on the target node, so the free memory already
-	// includes the memory freed by the function, once it's executed.
-	proxyConfig := middleware.ProxyConfig{
-		Balancer: balancer,
-
-		// We use ModifyResponse to process these headers
-		ModifyResponse: modifyResponse(isAware),
-	}
-	// This is where the custom proxy is configured, so that when no supported architectures are found,
-	// the system does not panic but instead returns an HTTP response with status code 429 – Too Many Requests
+	proxyConfig := middleware.ProxyConfig{Balancer: balancer, ModifyResponse: modifyResponse(isAware)}
 	forward := middleware.ProxyWithConfig(proxyConfig)
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		tracked := proxyErrorMiddleware(forward(next))

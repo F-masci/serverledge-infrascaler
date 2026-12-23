@@ -38,7 +38,7 @@ type Series struct {
 	syncTimes, asyncTimes *TimingWindow
 }
 
-// Each populated mode owns a separate L3 window. Snapshots sort after
+// Each populated mode owns a separate timing window. Snapshots sort after
 // releasing the registry lock. Idle rings and unused modes allocate no samples.
 func (s Series) Timings() (syncStats, asyncStats TimingStats) {
 	if s.syncTimes != nil {

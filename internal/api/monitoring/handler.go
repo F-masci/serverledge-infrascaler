@@ -70,6 +70,7 @@ func Handler(c echo.Context) error {
 	})
 }
 
+// Combine scheduler gauges, host measurements and bounded function summaries.
 func buildStats(s worker.RuntimeStats) contract.Stats {
 	usage := worker.Default.Usage()
 	pools := make([]contract.Pool, len(s.Containers.Pools))

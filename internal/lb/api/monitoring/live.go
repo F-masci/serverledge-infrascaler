@@ -2,7 +2,6 @@ package monitoring
 
 import (
 	"sort"
-	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/lb/routing"
@@ -11,6 +10,7 @@ import (
 	shared "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring"
 )
 
+// Expose forwarding and terminal outcomes for a ring or target.
 func outcomes(o lbstats.Outcomes) map[string]any {
 	return map[string]any{
 		"forwarded_total":      o.Forwarded,
@@ -25,6 +25,7 @@ func outcomes(o lbstats.Outcomes) map[string]any {
 	}
 }
 
+// Keep synchronous exchanges separate from asynchronous acknowledgements.
 func timings(s lbstats.Series) map[string]any {
 	sync, async := s.Timings()
 	out := map[string]any{}
@@ -37,6 +38,7 @@ func timings(s lbstats.Series) map[string]any {
 	return out
 }
 
+// Report shared wake operations separately from individual waiting requests.
 func wakeStats(w *wake.RingStatus) map[string]any {
 	if w == nil {
 		return nil
@@ -58,14 +60,7 @@ func wakeStats(w *wake.RingStatus) map[string]any {
 	}
 }
 
-func timestamp(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	utc := t.UTC()
-	return &utc
-}
-
+// Join routing membership with live counters and optional wake state.
 func inventory(v routing.LiveView) ([]map[string]any, []map[string]any) {
 	rings := make([]map[string]any, 0, len(v.Inventory))
 	targets := make([]map[string]any, 0, v.Workers)
@@ -109,9 +104,9 @@ func inventory(v routing.LiveView) ([]map[string]any, []map[string]any) {
 			item["ring_id"] = info.ID
 			item["architecture"] = node.Arch
 			item["machine_tag"] = node.Tag
-			item["last_forwarded_at"] = timestamp(t.LastForwarded)
+			item["last_forwarded_at"] = shared.Timestamp(t.LastForwarded)
 			m := node.Resources
-			item["last_feedback_at"] = timestamp(m.LastFeedback)
+			item["last_feedback_at"] = shared.Timestamp(m.LastFeedback)
 			if !m.LastFeedback.IsZero() {
 				item["free_cpu"] = m.FreeCPU
 				item["free_memory_mb"] = m.FreeMemoryMB
@@ -123,6 +118,7 @@ func inventory(v routing.LiveView) ([]map[string]any, []map[string]any) {
 	return rings, targets
 }
 
+// Describe recent proxy outcomes without retaining request bodies.
 func history(items []lbstats.Invocation) []map[string]any {
 	rows := make([]map[string]any, 0, len(items))
 	for _, i := range items {
@@ -147,6 +143,7 @@ func history(items []lbstats.Invocation) []map[string]any {
 	return rows
 }
 
+// Expose traffic and SLO observations for retained function generations.
 func functions(items []lbstats.Function) []map[string]any {
 	rows := make([]map[string]any, 0, len(items))
 	for _, f := range items {
@@ -171,6 +168,7 @@ type route struct {
 	Count     uint64 `json:"count"`
 }
 
+// List selected and actual destinations for routing analysis.
 func routes(counts map[lbstats.Route]uint64) []route {
 	rows := make([]route, 0, len(counts))
 	for k, n := range counts {
@@ -185,6 +183,7 @@ func routes(counts map[lbstats.Route]uint64) []route {
 	return rows
 }
 
+// Expose bandit feedback counters only when the policy uses them.
 func decisions(enabled bool) map[string]any {
 	if !enabled {
 		return nil

@@ -56,9 +56,10 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) 
 	}
 
 	snap := lbtelemetry.RingTelemetrySnapshot{
-		RingID:                ringID,
-		RecentArrivals:        s.recentArrivals,
-		BacklogCount:          int64(len(s.inFlight)),
+		RingID:         ringID,
+		RecentArrivals: s.recentArrivals,
+		BacklogCount:   int64(len(s.inFlight)),
+		// This wire field accumulates latency penalties, not raw response times.
 		IntervalResponseTimeS: s.intervalResponseTimeS,
 		IntervalRejections:    s.intervalRejections,
 		IntervalColdStartRate: coldStartRate,
@@ -158,6 +159,9 @@ func (t *RingTelemetryTracker) FinishRequest(handle RingRequestHandle, rejected 
 
 	state, ok := t.rings[handle.RingID]
 	if !ok {
+		return
+	}
+	if _, pending := state.inFlight[handle.SeqID]; !pending {
 		return
 	}
 	delete(state.inFlight, handle.SeqID)
@@ -287,7 +291,7 @@ func (t *RingTelemetryTracker) SnapshotAll(reset bool) lbtelemetry.ZoneTelemetry
 	}
 }
 
-// Reset clears all tracked ring state. Intended for unit tests.
+// Reset discards all tracked rings, including in-flight requests.
 func (t *RingTelemetryTracker) Reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()

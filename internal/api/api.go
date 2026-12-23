@@ -88,9 +88,8 @@ func InvokeFunction(c echo.Context) error {
 		log.Printf("Could not parse request: %v\n", err)
 		return fmt.Errorf("could not parse request: %v", err)
 	}
-	// gets a function.Request from the pool goroutine-safe cache.
-	r := requestsPool.Get().(*function.Request) // function.Request will be created if does not exists, otherwise removed from the pool
-	defer requestsPool.Put(r)                   // at the end of the function, the function.Request is added to the pool.
+	r := requestsPool.Get().(*function.Request)
+	defer requestsPool.Put(r)
 	r.Fun = fun
 	r.Params = invocationRequest.Params
 	r.Arrival = time.Now()
@@ -122,9 +121,6 @@ func InvokeFunction(c echo.Context) error {
 		c.Response().Header().Set("Serverledge-Timestamp", fmt.Sprintf("%d", time.Now().Unix()))
 		c.Response().Header().Set("Serverledge-Free-CPU", fmt.Sprintf("%f", freeCPU))
 		c.Response().Header().Set("Serverledge-Node-Arch", runtime.GOARCH) // used by the MAB to update correct arm
-		if reqID := c.Request().Header.Get("Serverledge-MAB-Request-ID"); reqID != "" {
-			c.Response().Header().Set("Serverledge-MAB-Request-ID", reqID)
-		}
 		c.Response().Header().Set("Serverledge-Node-Tag", node.LocalNode.MachineTag)
 		if reqID := c.Request().Header.Get("Serverledge-MAB-Request-ID"); reqID != "" {
 			c.Response().Header().Set("Serverledge-MAB-Request-ID", reqID)

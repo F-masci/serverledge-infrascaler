@@ -8,6 +8,7 @@ import (
 	worker "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
 
+// Read gauges from the current sample and derive rates only over a valid source interval.
 func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 	p := model.Point{At: cur.At}
 	var dt float64
@@ -16,27 +17,17 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 	}
 	s := cur.Worker
 	if s == nil {
-		if dt > 0 && cur.Ingress >= prev.Ingress {
-			rate := float64(cur.Ingress-prev.Ingress) / dt
-			p.Ingress = &rate
-			if cur.LocalRejected >= prev.LocalRejected && cur.UpstreamRejected >= prev.UpstreamRejected {
-				local := float64(cur.LocalRejected-prev.LocalRejected) / dt
-				upstream := float64(cur.UpstreamRejected-prev.UpstreamRejected) / dt
-				total := local + upstream
-				p.LocalRejected, p.UpstreamRejected, p.Rejected = &local, &upstream, &total
-			}
-			if cur.LBErrors >= prev.LBErrors {
-				v := float64(cur.LBErrors-prev.LBErrors) / dt
-				p.LBErrors = &v
-			}
+		if dt > 0 {
+			measureTraffic(&p, prev, cur, dt)
 		}
 		return p, nil
 	}
 	p.Metrics = model.Metrics{
-		CPU:    s.UsedCPUs,
-		CPUs:   s.TotalCPUs,
-		Memory: s.BusyMemMB + s.WarmMemMB,
-		BusyMB: s.BusyMemMB, WarmMB: s.WarmMemMB,
+		CPU:         s.UsedCPUs,
+		CPUs:        s.TotalCPUs,
+		Memory:      s.BusyMemMB + s.WarmMemMB,
+		BusyMB:      s.BusyMemMB,
+		WarmMB:      s.WarmMemMB,
 		FreeMB:      s.TotalMemMB - s.BusyMemMB - s.WarmMemMB,
 		AvailableMB: s.TotalMemMB - s.BusyMemMB,
 		MemoryTotal: s.TotalMemMB,
@@ -46,14 +37,81 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 		Flight:      s.InFlight,
 		Draining:    s.Draining,
 	}
-	if u := s.ResourceUsage; u != nil && !u.Stale && u.CPU != nil && u.CPU.Cores > 0 {
-		p.Usage = &u.CPU.Busy
-		p.Cores = u.CPU.Cores
+	if u := s.ResourceUsage; u != nil && !u.Stale {
+		if cpu := u.CPU; cpu != nil && cpu.Cores > 0 && cpu.Busy >= 0 && cpu.Busy <= 1 {
+			p.Usage = &cpu.Busy
+			p.Cores = cpu.Cores
+		}
+		if memory := u.Memory; memory != nil && memory.Used <= memory.Total {
+			p.HostUsed = memory.Used
+			p.HostTotal = memory.Total
+		}
 	}
-	if u := s.ResourceUsage; u != nil && !u.Stale && u.Memory != nil {
-		p.HostUsed = u.Memory.Used
-		p.HostTotal = u.Memory.Total
+	functions := functionRates(prev, s, dt)
+	if dt <= 0 || prev.Worker == nil {
+		return p, functions
 	}
+	a := prev.Worker
+	// Difference each counter once. The graph and the quality window must
+	// describe the same events, even when sampling intervals vary.
+	valid := true
+	delta := func(current, previous int64) int64 {
+		if previous < 0 || current < previous {
+			valid = false
+			return 0
+		}
+		return current - previous
+	}
+	local := delta(s.LocalDecisions, a.LocalDecisions)
+	offloads := delta(s.Offloads, a.Offloads)
+	counts := model.Counts{
+		Errors:     delta(s.InvocationsFail, a.InvocationsFail),
+		Drops:      delta(s.Drops, a.Drops),
+		Cold:       delta(s.ColdStarts, a.ColdStarts),
+		Warm:       delta(s.WarmStarts, a.WarmStarts),
+		Evaluated:  delta(s.SLOEvaluated, a.SLOEvaluated),
+		Violations: delta(s.SLOViolated, a.SLOViolated),
+	}
+	counts.Executions = delta(s.InvocationsOK, a.InvocationsOK) + counts.Errors
+	counts.Decisions = local + offloads + counts.Drops
+	if valid {
+		p.Rates = &model.Rates{
+			Delta:      counts,
+			Executions: float64(counts.Executions) / dt,
+			Errors:     float64(counts.Errors) / dt,
+			Cold:       float64(counts.Cold) / dt,
+			Warm:       float64(counts.Warm) / dt,
+			Drops:      float64(counts.Drops) / dt,
+			Offloads:   float64(offloads) / dt,
+			Violations: float64(counts.Violations) / dt,
+			Evaluated:  float64(counts.Evaluated) / dt,
+		}
+	}
+	return p, functions
+}
+
+// measureTraffic keeps ingress available when a balancer omits outcome counters.
+// All three outcome rates must refer to the same set of load balancers.
+func measureTraffic(p *model.Point, prev, cur *model.Sample, dt float64) {
+	if cur.Ingress < prev.Ingress {
+		return
+	}
+	ingress := float64(cur.Ingress-prev.Ingress) / dt
+	p.Ingress = &ingress
+	if cur.MissingOutcomes || prev.MissingOutcomes || cur.LBErrors < prev.LBErrors ||
+		cur.LocalRejected < prev.LocalRejected || cur.UpstreamRejected < prev.UpstreamRejected {
+		return
+	}
+	local := float64(cur.LocalRejected-prev.LocalRejected) / dt
+	upstream := float64(cur.UpstreamRejected-prev.UpstreamRejected) / dt
+	total := local + upstream
+	proxy := float64(cur.LBErrors-prev.LBErrors) / dt
+	p.LocalRejected, p.UpstreamRejected, p.Rejected, p.LBErrors = &local, &upstream, &total, &proxy
+}
+
+// A name can reappear after eviction with fresh counters. Its first sample
+// identifies the new generation but cannot yield a completion rate.
+func functionRates(prev *model.Sample, s *worker.Stats, dt float64) map[string]*float64 {
 	functions := make(map[string]*float64, len(s.Functions))
 	old := map[string]*worker.Function{}
 	if dt > 0 && prev.Worker != nil {
@@ -75,44 +133,10 @@ func Measure(prev, cur *model.Sample) (model.Point, map[string]*float64) {
 			functions[f.Function] = &v
 		}
 	}
-	if dt <= 0 || prev.Worker == nil {
-		return p, functions
-	}
-	a := prev.Worker
-	valid := s.LocalDecisions >= a.LocalDecisions
-	rate := func(n, b int64) float64 {
-		if n < b {
-			valid = false
-			return 0
-		}
-		return float64(n-b) / dt
-	}
-	r := model.Rates{
-		Errors:     rate(s.InvocationsFail, a.InvocationsFail),
-		Cold:       rate(s.ColdStarts, a.ColdStarts),
-		Warm:       rate(s.WarmStarts, a.WarmStarts),
-		Drops:      rate(s.Drops, a.Drops),
-		Offloads:   rate(s.Offloads, a.Offloads),
-		Violations: rate(s.SLOViolated, a.SLOViolated),
-		Evaluated:  rate(s.SLOEvaluated, a.SLOEvaluated),
-	}
-	r.Executions = rate(s.InvocationsOK, a.InvocationsOK) + r.Errors
-	if valid {
-		r.Delta = model.Counts{
-			Decisions:  (s.LocalDecisions - a.LocalDecisions) + (s.Offloads - a.Offloads) + (s.Drops - a.Drops),
-			Executions: s.InvocationsOK - a.InvocationsOK + (s.InvocationsFail - a.InvocationsFail),
-			Errors:     s.InvocationsFail - a.InvocationsFail,
-			Drops:      s.Drops - a.Drops,
-			Cold:       s.ColdStarts - a.ColdStarts,
-			Warm:       s.WarmStarts - a.WarmStarts,
-			Evaluated:  s.SLOEvaluated - a.SLOEvaluated,
-			Violations: s.SLOViolated - a.SLOViolated,
-		}
-		p.Rates = &r
-	}
-	return p, functions
+	return functions
 }
 
+// addRate preserves the distinction between no source and a measured zero.
 func addRate(total **float64, rate *float64) {
 	if rate == nil {
 		return
@@ -123,6 +147,7 @@ func addRate(total **float64, rate *float64) {
 	**total += *rate
 }
 
+// Combine online capacity and rates. Keep the full inventory as the coverage denominator.
 func Zone(now time.Time, components []model.Component) model.Zone {
 	z := model.Zone{Point: model.Point{At: now}}
 	var busy float64
@@ -141,6 +166,9 @@ func Zone(now time.Time, components []model.Component) model.Zone {
 		}
 		if c.Kind == model.LB && c.Ingress != nil {
 			z.IngressSources++
+			if c.LBErrors != nil {
+				z.OutcomeSources++
+			}
 			addRate(&z.Ingress, c.Ingress)
 			addRate(&z.Rejected, c.Rejected)
 			addRate(&z.LocalRejected, c.LocalRejected)

@@ -34,6 +34,7 @@ type TimingWindow struct {
 
 var SyncTimings, AsyncTimings TimingWindow
 
+// Retain a completed synchronous exchange or async acknowledgement in its own window.
 func (w *TimingWindow) Record(t Timing) {
 	w.mu.Lock()
 	w.samples.Add(t, window.DefaultSize)
@@ -52,7 +53,11 @@ func (w *TimingWindow) Snapshot() (s TimingStats) {
 		responses[i] = t.Response
 		s.Response.Observe(t.Response)
 		s.Routing.Observe(t.Routing)
+		// Proxy spans handoff to the final write, including the worker exchange.
+		// WorkerResponse is a nested measurement and must not be subtracted twice.
 		s.Proxy.Observe(t.Response - t.Routing - t.WakeWait)
+		// Optional phases have their own denominators. A mean over held requests
+		// cannot be added to a mean over all responses.
 		if t.WakeWait > 0 {
 			s.WakeWait.Observe(t.WakeWait)
 		}

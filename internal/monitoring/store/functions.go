@@ -8,12 +8,14 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/stats/window"
 )
 
+// List functions still exposed by at least one online worker.
 func (s *Store) Functions() []model.Function {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.functions()
 }
 
+// Group matching names across workers, keeping each worker generation independent.
 func (s *Store) functions() []model.Function {
 	totals := map[string]model.Function{}
 	for _, m := range s.entries {
@@ -37,6 +39,7 @@ func (s *Store) functions() []model.Function {
 	return rows
 }
 
+// Count observed workers separately from those with timings or a valid rate.
 func addSource(f *model.Function, rate *float64, timing bool) {
 	f.Workers++
 	if timing {
@@ -56,7 +59,7 @@ type series struct {
 	points   window.Ring[model.FunctionPoint]
 }
 
-// Retain quiet series across gaps. Only new observations or executions
+// Retain quiet series across gaps. Only positive local completion rates
 // can claim a slot, so a long tail of idle functions cannot churn the cache.
 func (s *Store) recordFunctions(now time.Time) {
 	for name, w := range s.series {
@@ -131,16 +134,17 @@ func (s *Store) Function(name string) FunctionDetail {
 			continue
 		}
 		rate, ok := m.functions[name]
-		if !ok {
+		if !ok && m.functions == nil {
+			// A round with no poll preserves the inventory but has no valid rates.
 			for i := range m.last.Worker.Functions {
 				if m.last.Worker.Functions[i].Function == name {
 					ok = true
 					break
 				}
 			}
-			if !ok {
-				continue
-			}
+		}
+		if !ok {
+			continue
 		}
 		timing := m.last.WithTiming[name]
 		addSource(&d.Function, rate, timing)

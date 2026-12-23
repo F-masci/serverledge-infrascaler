@@ -31,18 +31,24 @@ type Scheduling struct {
 	DropReasons                               [dropReasons]int64
 }
 
+// Publish FIFO occupancy after an enqueue or dequeue.
 func (s *Store) SetQueue(length, capacity int) {
 	s.scheduler.queueCapacity.Store(int64(capacity))
 	s.scheduler.queueLength.Store(int64(length))
 }
 
+// Count a local dispatch before its outcome is known.
 func (s *Store) RecordLocalDecision() { s.scheduler.local.Add(1) }
+
+// Count a remote decision before attempting the HTTP exchange.
 func (s *Store) RecordOffload(function string) {
 	s.scheduler.remote.Add(1)
 	s.registry.mu.Lock()
 	s.registry.touch(function).workload.Offloads++
 	s.registry.mu.Unlock()
 }
+
+// Record the sender outcome. An asynchronous success acknowledges submission only.
 func (s *Store) RecordOffloadResult(function string, async, failed bool, elapsed time.Duration) {
 	if failed {
 		s.scheduler.remoteFailures.Add(1)
@@ -53,6 +59,7 @@ func (s *Store) RecordOffloadResult(function string, async, failed bool, elapsed
 	s.history.add(Invocation{Function: function, Async: async, Remote: true, Failed: failed, Elapsed: elapsed})
 }
 
+// Count one terminal scheduling refusal under its single reason.
 func (s *Store) RecordDrop(function string, async bool, reason DropReason, elapsed time.Duration) {
 	s.scheduler.drops[reason].Add(1)
 	s.registry.mu.Lock()
@@ -61,7 +68,8 @@ func (s *Store) RecordDrop(function string, async bool, reason DropReason, elaps
 	s.history.add(Invocation{Function: function, Async: async, Dropped: true, Reason: reason, Elapsed: elapsed})
 }
 
-func (s *Store) Scheduling() Scheduling {
+// Derive total drops from the same reason counts returned to the caller.
+func (s *Store) scheduling() Scheduling {
 	c := &s.scheduler
 	v := Scheduling{
 		SyncSubmissions: s.syncSubmissions.Load(), AsyncSubmissions: s.asyncSubmissions.Load(),
