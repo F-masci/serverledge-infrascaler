@@ -25,17 +25,7 @@ func (s *Store) functions() []model.Function {
 			rate := m.functions[name]
 			f := totals[name]
 			f.Name = name
-			f.Workers++
-			if m.last.WithTiming[name] {
-				f.Timing++
-			}
-			if rate != nil {
-				f.Reporting++
-				if f.Executions == nil {
-					f.Executions = new(float64)
-				}
-				*f.Executions += *rate
-			}
+			addSource(&f, rate, m.last.WithTiming[name])
 			totals[name] = f
 		}
 	}
@@ -45,6 +35,20 @@ func (s *Store) functions() []model.Function {
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows
+}
+
+func addSource(f *model.Function, rate *float64, timing bool) {
+	f.Workers++
+	if timing {
+		f.Timing++
+	}
+	if rate != nil {
+		f.Reporting++
+		if f.Executions == nil {
+			f.Executions = new(float64)
+		}
+		*f.Executions += *rate
+	}
 }
 
 type series struct {
@@ -103,11 +107,47 @@ func (s *Store) recordFunctions(now time.Time) {
 		}
 	}
 }
-func (s *Store) FunctionHistory(name string) []model.FunctionPoint {
+
+type FunctionSource struct {
+	ID         string   `json:"id"`
+	Ring       string   `json:"ring"`
+	Executions *float64 `json:"executions"`
+	Timing     bool     `json:"with_timing"`
+}
+type FunctionDetail struct {
+	model.Function
+	Sources []FunctionSource      `json:"sources"`
+	History []model.FunctionPoint `json:"history"`
+}
+
+// Only the selected function needs a breakdown. Read its sources and history
+// at the same revision without materializing the full zone function list.
+func (s *Store) Function(name string) FunctionDetail {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if w := s.series[name]; w != nil {
-		return w.points.Ordered()
+	d := FunctionDetail{Function: model.Function{Name: name}}
+	for _, m := range s.entries {
+		if m.State != "online" || m.last == nil || m.last.Worker == nil {
+			continue
+		}
+		rate, ok := m.functions[name]
+		if !ok {
+			for i := range m.last.Worker.Functions {
+				if m.last.Worker.Functions[i].Function == name {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		timing := m.last.WithTiming[name]
+		addSource(&d.Function, rate, timing)
+		d.Sources = append(d.Sources, FunctionSource{ID: m.ID, Ring: m.Ring, Executions: rate, Timing: timing})
 	}
-	return nil
+	if w := s.series[name]; w != nil {
+		d.History = w.points.Ordered()
+	}
+	return d
 }

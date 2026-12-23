@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
 import { Badge } from './Workers'
 import { Chart } from './Chart'
-import { get, clock, fmt, state, pct, ratio, type Detail, type Point } from './data'
+import { functionLink, usePage, clock, fmt, state, pct, ratio, type Detail, type Point } from './data'
 
 export function Charts({ points, interval }: { points: Point[]; interval: number }) {
   return (
@@ -42,26 +41,8 @@ export function DetailView({
   interval: number
   paused: boolean
 }) {
-  const [d, set] = useState<Detail>(),
-    [error, fail] = useState('')
-  useEffect(() => {
-    if (paused) return
-    const abort = new AbortController()
-    get<Detail>('workers/' + encodeURIComponent(id), abort.signal)
-      .then((data) => {
-        if (abort.signal.aborted || data.instance_id !== instance) return
-        set((prev) => (prev && data.revision < prev.revision ? prev : data))
-        fail('')
-      })
-      .catch((e) => {
-        if (!abort.signal.aborted)
-          fail(e.message === '404' ? 'This worker left the zone.' : 'Unable to read worker data.')
-      })
-    return () => abort.abort()
-  }, [id, instance, revision, paused])
-  if (paused && !d) return <section className="card empty">Resume to load this worker.</section>
-  if (error || !d)
-    return <section className="card empty">{error || 'Reading worker snapshot…'}</section>
+  const { data: d, message } = usePage<Detail>('workers/' + encodeURIComponent(id), revision, paused)
+  if (!d || d.instance_id !== instance) return <section className="card empty">{message}</section>
   const m = d.component,
     s = d.snapshot?.stats
   const life = s?.container_lifecycle
@@ -185,7 +166,11 @@ export function DetailView({
                     const p = s.pools?.find((p) => p.function === f.function)
                     return (
                       <tr key={f.function}>
-                        <td>{f.function}</td>
+                        <td>
+                          <a className="worker" href={functionLink(f.function)}>
+                            {f.function}
+                          </a>
+                        </td>
                         <td>{f.workload.local_success_total}</td>
                         <td>{f.workload.local_failure_total}</td>
                         <td>{f.workload.offloads_total}</td>

@@ -3,14 +3,26 @@ import { init, use, connect } from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { fmt, ratio, type Point } from './data'
+import { fmt, ratio, type Point, type Coverage, type Rates } from './data'
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const teal = '#008679',
   blue = '#5377df',
   orange = '#c05c22',
   purple = '#7c4dff'
-type Series = [string, string, (p: Point) => number | null | undefined]
+type Sample = Pick<Point, 'at'> &
+  Partial<Omit<Point, 'rates' | 'coverage'>> & {
+    rates?: Partial<Rates> | null
+    coverage?: Pick<Coverage, 'workers' | 'reporting_rates'> & Partial<Coverage>
+  }
+type Series = [string, string, (p: Sample) => number | null | undefined]
 const plots: Record<string, Series[]> = {
+  'Function throughput': [['Local completions', teal, (p) => p.rates?.executions]],
+  'Incoming traffic': [['Received', teal, (p) => p.ingress]],
+  'Proxy outcomes': [
+    ['Local rejections', blue, (p) => p.local_rejections],
+    ['Upstream 429', orange, (p) => p.upstream_rejections],
+    ['Proxy errors', purple, (p) => p.lb_errors],
+  ],
   Throughput: [
     ['Local completions', teal, (p) => p.rates?.executions],
     ['Offloads', orange, (p) => p.rates?.offloads],
@@ -24,16 +36,24 @@ const plots: Record<string, Series[]> = {
     ['LB proxy errors', purple, (p) => p.lb_errors],
   ],
   CPU: [
-    ['Allocated', teal, (p) => ratio(p.cpu_allocated, p.cpu_total)],
+    ['Allocated', teal, (p) => ratio(p.cpu_allocated ?? 0, p.cpu_total ?? 0)],
     ['Host CPU', blue, (p) => (p.cpu_usage == null ? null : p.cpu_usage * 100)],
   ],
   Memory: [
-    ['Busy (alloc.)', teal, (p) => ratio(p.memory_busy_mb ?? 0, p.memory_total_mb)],
-    ['Warm (stacked)', orange, (p) => ratio(p.memory_warm_mb ?? 0, p.memory_total_mb)],
+    ['Busy (alloc.)', teal, (p) => ratio(p.memory_busy_mb ?? 0, p.memory_total_mb ?? 0)],
+    ['Warm (stacked)', orange, (p) => ratio(p.memory_warm_mb ?? 0, p.memory_total_mb ?? 0)],
     ['Host RAM', blue, (p) => ratio(p.host_used_bytes ?? 0, p.host_total_bytes ?? 0)],
   ],
 }
-export function Chart({ points, kind, interval }: { points: Point[]; kind: string; interval: number }) {
+export function Chart({
+  points,
+  kind,
+  interval,
+}: {
+  points: Sample[]
+  kind: string
+  interval: number
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const chart = useRef<ReturnType<typeof init> | null>(null)
   const resources = kind === 'Memory' || kind === 'CPU'
@@ -43,13 +63,13 @@ export function Chart({ points, kind, interval }: { points: Point[]; kind: strin
     name.startsWith('Host') ? points.some((p) => read(p) != null) : lb || !name.startsWith('LB'),
   )
   const has = series.some(([, , read]) => points.some((p) => read(p) != null))
-  function partial(p: Point) {
+  function partial(p: Sample) {
     const c = p.coverage
     if (!c) return false
     if (!resources)
       return c.reporting_rates < c.workers || (c.ingress_reporting ?? 0) < (c.balancers ?? 0)
-    const hostReporting = kind === 'Memory' ? (c.memory_reporting ?? 0) : c.measured
-    return c.online < c.workers || (hostReporting > 0 && hostReporting < c.online)
+    const hostReporting = kind === 'Memory' ? (c.memory_reporting ?? 0) : (c.measured ?? 0)
+    return (c.online ?? 0) < c.workers || (hostReporting > 0 && hostReporting < (c.online ?? 0))
   }
   const latest = points.at(-1)
   const hostMissing =

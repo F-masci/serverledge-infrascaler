@@ -47,6 +47,10 @@ func TestMonitoringZone(t *testing.T) {
 		}
 		if i == 1 {
 			require.Equal(t, 8., *db.Functions()[0].Executions)
+			detail := db.Function("fn")
+			require.Equal(t, db.Functions()[0], detail.Function)
+			require.Len(t, detail.Sources, 2)
+			require.Equal(t, 4., *detail.Sources[0].Executions)
 		}
 	}
 	v := db.View()
@@ -58,7 +62,7 @@ func TestMonitoringZone(t *testing.T) {
 	require.Equal(t, 1., *v.Zone.LBErrors)
 	require.Equal(t, 0.4, v.Zone.CPU/v.Zone.CPUs)
 	require.Nil(t, db.Functions()[0].Executions)
-	history := db.FunctionHistory("fn")
+	history := db.Function("fn").History
 	require.Len(t, history, 2)
 	require.Equal(t, 8., *history[0].Executions)
 	require.Nil(t, history[1].Executions)
@@ -276,13 +280,13 @@ func TestMonitoringRetention(t *testing.T) {
 		db.Apply(a, at, &model.Sample{At: at, Worker: &worker.Stats{Functions: []worker.Function{{Function: "idle"}, {Function: "work", Workload: worker.Workload{Successes: uint64(i)}}}}, WithTiming: map[string]bool{"work": true}}, "")
 		db.Publish(at, model.Round{})
 	}
-	require.Empty(t, db.FunctionHistory("idle"))
+	require.Empty(t, db.Function("idle").History)
 	require.Equal(t, 1, db.Functions()[1].Timing)
 	db.Reconcile(nil, true)
 	db.Publish(now.Add(2*time.Second), model.Round{})
-	h := db.FunctionHistory("work")
+	h := db.Function("work").History
 	require.Len(t, h, 2)
 	require.Nil(t, h[1].Executions)
 	db.Publish(now.Add(4*time.Second), model.Round{})
-	require.Empty(t, db.FunctionHistory("work"))
+	require.Empty(t, db.Function("work").History)
 }

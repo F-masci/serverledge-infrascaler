@@ -29,6 +29,8 @@ import {
   type Point,
   type View,
 } from './data'
+import { Functions, FunctionView } from './Functions'
+import { Services, ServiceView, serviceLink } from './Services'
 import { Workers, Badge, workerLink } from './Workers'
 import { DetailView, Facts, Charts } from './Detail'
 import '@fontsource-variable/inter/index.css'
@@ -254,14 +256,14 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
           {v.components
             .filter((m) => m.kind !== 'workers')
             .map((m) => (
-              <div className="entry" key={m.kind + m.id}>
+              <a className="entry" href={serviceLink(m)} key={m.kind + m.id}>
                 <Boxes size={16} />
                 <span>
                   {m.kind === 'controllers' ? 'Infrastructure controller · ' + m.ring : 'Load balancer'}{' '}
                   · {m.id}
                 </span>
                 <Badge value={m.state} />
-              </div>
+              </a>
             ))}
         </section>
       )}
@@ -282,15 +284,23 @@ function App() {
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
-  const fleet = path.startsWith('#/workers')
+  const pages: Record<string, string> = {
+    workers: 'Workers',
+    functions: 'Functions',
+    'load-balancers': 'Load balancers',
+    controllers: 'Rings & controllers',
+  }
+  const [, section, ...parts] = path.split('/')
+  const page = Object.hasOwn(pages, section) ? section : ''
   let id = ''
-  if (path.startsWith('#/workers/')) {
+  if (page && parts.length) {
     try {
-      id = decodeURIComponent(path.slice(10))
+      id = decodeURIComponent(parts.join('/'))
     } catch {
       id = 'invalid'
     }
   }
+  const key = (v?.instance_id ?? '') + path
   const limit = (v?.history_seconds ?? 300) / 60,
     minutes = selection && selection <= limit ? selection : limit
   const end = v?.history.at(-1)?.at
@@ -315,14 +325,15 @@ function App() {
             ServerlEdge
           </a>
           <nav>
-            <a href="#/" className={!fleet ? 'active' : ''}>
-              <LayoutDashboard />
-              Overview
+            <a href="#/" className={!page ? 'active' : ''}>
+              <LayoutDashboard /> Overview
             </a>
-            <a href="#/workers" className={fleet ? 'active' : ''}>
-              <Server />
-              Workers
-            </a>
+            {Object.entries(pages).map(([route, label]) => (
+              <a key={route} href={'#/' + route} className={page === route ? 'active' : ''}>
+                {route === 'workers' && <Server />}
+                {label}
+              </a>
+            ))}
           </nav>
           <div className="tools">
             <span className="area">
@@ -343,14 +354,14 @@ function App() {
       </header>
       <main className="shell">
         {id && (
-          <a href="#/workers" className="back">
+          <a href={'#/' + page} className="back">
             <ArrowLeft size={15} />
-            Workers
+            {pages[page]}
           </a>
         )}
         <div className="title">
           <div>
-            <h1>{id || (fleet ? 'Workers' : 'Zone overview')}</h1>
+            <h1>{id || pages[page] || 'Zone overview'}</h1>
             <div className="subtitle">
               <span className={'signal ' + status}>
                 <i />
@@ -369,7 +380,7 @@ function App() {
             </div>
           </div>
           <div className="controls">
-            {(!fleet || id) && (
+            {(!page || (id && page !== 'controllers')) && (
               <label className="range">
                 <Clock3 size={15} />
                 <select
@@ -403,6 +414,18 @@ function App() {
         )}
         {!v ? (
           <div className="card empty">Connecting to the monitoring server…</div>
+        ) : page === 'functions' ? (
+          id ? (
+            <FunctionView key={key} v={v} minutes={minutes} paused={paused} id={id} />
+          ) : (
+            <Functions key={key} v={v} paused={paused} />
+          )
+        ) : page === 'controllers' || page === 'load-balancers' ? (
+          id ? (
+            <ServiceView key={key} v={v} minutes={minutes} paused={paused} kind={page} id={id} />
+          ) : (
+            <Services v={v} kind={page} />
+          )
         ) : id ? (
           <DetailView
             interval={v.interval_seconds}
@@ -413,7 +436,7 @@ function App() {
             revision={v.revision}
             minutes={minutes}
           />
-        ) : fleet ? (
+        ) : page === 'workers' ? (
           <Workers workers={v.components.filter((m) => m.kind === 'workers')} />
         ) : (
           <Overview v={v} points={points} />

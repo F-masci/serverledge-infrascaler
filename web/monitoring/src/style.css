@@ -85,6 +85,9 @@ header {
   gap: 10px;
 }
 nav {
+  white-space: nowrap;
+  overflow-x: auto;
+  min-width: 0;
   height: 100%;
   gap: 24px;
   color: var(--sub);
@@ -526,6 +529,21 @@ dd {
   }
   .legend {
     gap: 10px;
+  }
+}
+@media (max-width: 1100px) {
+  .bar {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 0;
+    padding-top: 12px;
+  }
+  nav {
+    width: 100%;
+    order: 3;
+    height: 44px;
+    margin-top: 8px;
+    gap: 14px;
   }
 }
 @media (max-width: 740px) {

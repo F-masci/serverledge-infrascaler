@@ -78,22 +78,11 @@ func Routes(ctx context.Context, e *echo.Echo, s *store.Store) {
 	}
 	g.GET("/functions", func(c echo.Context) error { return c.JSON(200, s.Functions()) })
 	g.GET("/functions/:name", func(c echo.Context) error {
-		name := c.Param("name")
-		f := model.Function{Name: name}
-		for _, row := range s.Functions() {
-			if row.Name == name {
-				f = row
-				break
-			}
-		}
-		history := s.FunctionHistory(name)
-		if f.Workers == 0 && len(history) == 0 {
+		d := s.Function(c.Param("name"))
+		if d.Workers == 0 && len(d.History) == 0 {
 			return echo.ErrNotFound
 		}
-		return c.JSON(200, struct {
-			model.Function
-			History []model.FunctionPoint `json:"history"`
-		}{f, history})
+		return c.JSON(200, d)
 	})
 	g.GET("/rings", func(c echo.Context) error {
 		groups := map[string][]model.Component{}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 export type Rates = {
   executions: number
   errors: number
@@ -9,7 +9,7 @@ export type Rates = {
   violations: number
   evaluated: number
 }
-type Coverage = {
+export type Coverage = {
   status: string
   measured: number
   online: number
@@ -220,4 +220,54 @@ export function useLive(paused: boolean) {
     }
   }, [paused])
   return { view, connected }
+}
+
+export const functionLink = (name: string) => '#/functions/' + encodeURIComponent(name)
+
+// Fetch only the open page. Coalesce revisions when transfers outlast a poll.
+export function usePage<T>(path: string, revision: number, paused: boolean) {
+  const [data, set] = useState<T>()
+  const [error, fail] = useState('')
+  const refresh = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (paused) return
+    const abort = new AbortController()
+    let busy = false,
+      dirty = false
+    refresh.current = async () => {
+      if (busy) {
+        dirty = true
+        return
+      }
+      busy = true
+      try {
+        const next = await get<T>(path, abort.signal)
+        if (!abort.signal.aborted) {
+          set(next)
+          fail('')
+        }
+      } catch (e) {
+        if (!abort.signal.aborted)
+          fail(
+            e instanceof Error && e.message === '404'
+              ? 'No longer available in this zone.'
+              : 'Unable to refresh this view.',
+          )
+      } finally {
+        busy = false
+        if (dirty && !abort.signal.aborted) {
+          dirty = false
+          refresh.current()
+        }
+      }
+    }
+    return () => abort.abort()
+  }, [path, paused, refresh])
+  useEffect(() => {
+    if (!paused) refresh.current()
+  }, [revision, path, paused, refresh])
+  return {
+    data: error ? undefined : data,
+    message: error || (paused ? 'Resume to load this view.' : 'Loading…'),
+  }
 }
