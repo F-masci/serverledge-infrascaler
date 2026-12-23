@@ -21,6 +21,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
+	"github.com/serverledge-faas/serverledge/internal/scheduling/policy"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
 	u "github.com/serverledge-faas/serverledge/utils"
 	"github.com/spf13/viper"
@@ -78,7 +79,7 @@ func getShellExt() string {
 // readySchedulingPolicy signals when Run has initialized channels, pool and
 // container factory. Promoted methods retain the selected production policy.
 type readySchedulingPolicy struct {
-	scheduling.Policy
+	policy.Policy
 	ready chan struct{}
 }
 
@@ -226,9 +227,9 @@ func runPlatformTests(m *testing.M) int {
 // Its lifetime covers the entire suite; individual cases clean up their own data.
 func testStartServerledge(isInCloud bool, outboundIP string) (*echo.Echo, error) {
 	api.CacheSetup()
-	var policy scheduling.Policy = &scheduling.DefaultLocalPolicy{}
+	selected := policy.New("default")
 	if *platformProfile == "edge" {
-		policy = &scheduling.EdgePolicy{}
+		selected = policy.New("edgeonly")
 	}
 	myArea := config.GetString(config.REGISTRY_AREA, "ROME")
 	node.LocalNode = node.NewNodeID(node.NodeID{Area: myArea})
@@ -239,7 +240,7 @@ func testStartServerledge(isInCloud bool, outboundIP string) (*echo.Echo, error)
 	workflow.CreateOffloadingPolicy()
 	server := echo.New()
 	api.RegisterTerminationHandler(server)
-	ready := &readySchedulingPolicy{Policy: policy, ready: make(chan struct{})}
+	ready := &readySchedulingPolicy{Policy: selected, ready: make(chan struct{})}
 	go scheduling.Run(ready)
 	select {
 	case <-ready.ready:

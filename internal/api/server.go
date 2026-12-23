@@ -15,7 +15,6 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
-	"github.com/serverledge-faas/serverledge/internal/scheduling"
 )
 
 func StartAPIServer(e *echo.Echo) {
@@ -99,18 +98,4 @@ func RegisterTerminationHandler(e *echo.Echo, onShutdown ...func()) {
 		}
 		os.Exit(0)
 	}()
-}
-
-func CreateSchedulingPolicy() scheduling.Policy {
-	policyConf := config.GetString(config.SCHEDULING_POLICY, "default")
-	logging.L().Info("configured scheduling policy", "policy", policyConf)
-	if policyConf == "cloudonly" {
-		return &scheduling.CloudOnlyPolicy{}
-	} else if policyConf == "edgecloud" {
-		return &scheduling.CloudEdgePolicy{}
-	} else if policyConf == "edgeonly" {
-		return &scheduling.EdgePolicy{}
-	} else { // default, localonly
-		return &scheduling.DefaultLocalPolicy{}
-	}
 }

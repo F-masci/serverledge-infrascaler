@@ -1,4 +1,4 @@
-package scheduling
+package policy
 
 import (
 	"sync"
@@ -7,21 +7,10 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
-type queue interface {
-	enqueue(r *scheduledRequest) bool
-	dequeue() *scheduledRequest
-	front() *scheduledRequest
-	len() int
-	isEmpty() bool
-	isFull() bool
-	Lock()
-	Unlock()
-}
-
 // circularFifoQueue defines a circular queue
 type circularFifoQueue struct {
 	sync.Mutex
-	data     []*scheduledRequest
+	data     []*Request
 	capacity int
 	head     int
 	tail     int
@@ -29,13 +18,13 @@ type circularFifoQueue struct {
 }
 
 // newFIFOQueue creates a queue
-func newFIFOQueue(n int) queue {
+func newFIFOQueue(n int) *circularFifoQueue {
 	if n < 1 {
 		return nil
 	}
 	worker.Default.SetQueue(0, n)
 	return &circularFifoQueue{
-		data:     make([]*scheduledRequest, n),
+		data:     make([]*Request, n),
 		capacity: n,
 		head:     0,
 		tail:     0,
@@ -54,7 +43,7 @@ func (q *circularFifoQueue) isFull() bool {
 }
 
 // Enqueue pushes an element to the back
-func (q *circularFifoQueue) enqueue(v *scheduledRequest) bool {
+func (q *circularFifoQueue) enqueue(v *Request) bool {
 	if q.isFull() {
 		return false
 	}
@@ -68,7 +57,7 @@ func (q *circularFifoQueue) enqueue(v *scheduledRequest) bool {
 }
 
 // Dequeue fetches a element from queue
-func (q *circularFifoQueue) dequeue() *scheduledRequest {
+func (q *circularFifoQueue) dequeue() *Request {
 	if q.isEmpty() {
 		return nil
 	}
@@ -79,20 +68,18 @@ func (q *circularFifoQueue) dequeue() *scheduledRequest {
 	worker.Default.SetQueue(q.size, q.capacity)
 
 	now := time.Now()
-	v.timing.Queue = now.Sub(v.queuedAt)
+	v.QueueDuration = now.Sub(v.queuedAt)
 	// ExecutionReport measures from arrival, including the first scheduling attempt.
-	v.QueueingTime = now.Sub(v.Arrival).Seconds()
+	v.ArrivalToDequeue = now.Sub(v.Arrival)
 
 	return v
 }
 
-func (q *circularFifoQueue) front() *scheduledRequest {
+func (q *circularFifoQueue) front() *Request {
 	if q.isEmpty() {
 		return nil
 	}
-	v := q.data[q.head]
-	q.data[q.head] = nil
-	return v
+	return q.data[q.head]
 }
 
 // Len returns the current length of the queue

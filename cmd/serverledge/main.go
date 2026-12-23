@@ -19,6 +19,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
+	"github.com/serverledge-faas/serverledge/internal/scheduling/policy"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 	"github.com/serverledge-faas/serverledge/internal/ui"
@@ -167,8 +168,9 @@ func main() {
 	e := echo.New()
 
 	// Function scheduling policy
-	schedulingPolicy := api.CreateSchedulingPolicy()
-	go scheduling.Run(schedulingPolicy)
+	policyName := config.GetString(config.SCHEDULING_POLICY, "default")
+	logger.Info("configured scheduling policy", "policy", policyName)
+	go scheduling.Run(policy.New(policyName))
 
 	// Workflow offloading policy
 	workflow.CreateOffloadingPolicy()
@@ -181,7 +183,7 @@ func main() {
 	if tuiActive {
 		dashboard = node.NewDashboard(node.DashboardMeta{
 			ConfigFile:       configFileName,
-			SchedulingPolicy: config.GetString(config.SCHEDULING_POLICY, "default"),
+			SchedulingPolicy: policyName,
 			TracingEnabled:   tracingEnabled,
 		}, uiCfg, logBuf, tuiColor)
 		dashboard.Start(context.Background())

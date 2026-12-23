@@ -156,7 +156,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 			funcName: r.Fun.Name,
 		}
 
-		return fmt.Errorf("[%s] Execution failed on container %v: %v ", r, cont.ID, executionErr)
+		return fmt.Errorf("[%s] Execution failed on container %v: %v ", r.Request, cont.ID, executionErr)
 	}
 
 	if response == nil || !response.Success {
@@ -165,7 +165,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 			funcName: r.Fun.Name,
 		}
 
-		return fmt.Errorf("[%s] Function execution failed %v", r, cont.ID)
+		return fmt.Errorf("[%s] Function execution failed %v", r.Request, cont.ID)
 	}
 
 	r.Result = response.Result
