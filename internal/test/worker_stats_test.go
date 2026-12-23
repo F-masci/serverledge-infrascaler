@@ -25,8 +25,9 @@ func TestConcurrentWorkerStats(t *testing.T) {
 			defer wg.Done()
 			store.RecordHTTPAdmission(i%2 == 0)
 			store.RecordSubmission(i%2 == 0)
-			store.RecordExecution(worker.Execution{Area: "ROME", Function: "hello", Warm: i%2 == 0, Success: i%4 != 3, Duration: 0.25, InitTime: 0.125, OutputBytes: 8})
+			store.RecordExecution(worker.Execution{Area: "ROME", Function: "hello", Warm: i%2 == 0, Success: i%4 != 3, Timing: worker.LocalTiming{Response: time.Millisecond}, Duration: 0.25, InitTime: 0.125, OutputBytes: 8})
 			store.Snapshot(worker.Resources{}, nil, false, 0)
+			store.LocalTimings()
 		}(i)
 	}
 	wg.Wait()
@@ -88,15 +89,33 @@ func TestWorkerTimingByFunction(t *testing.T) {
 	store.RecordExecution(sample)
 	totals := store.LocalTimings()
 	cold := totals[worker.TimingKey{Function: "resize"}]
-	s := cold.Sum
-	if len(totals) != 4 || cold.Count != 2 || cold.Queued != 2 || s.Response != 20*time.Millisecond || s.Response != s.Queue+s.Dispatch+s.Preparation+s.Execution+s.RetryBackoff+s.Overhead {
+	if len(totals) != 4 || cold.Response.Count != 2 || cold.Queue.PositiveCount != 2 || cold.Response.Sum != 20*time.Millisecond || cold.Response.Sum != cold.Queue.Sum+cold.Dispatch.Sum+cold.Preparation.Sum+cold.Execution.Sum+cold.RetryBackoff.Sum+cold.Overhead.Sum {
 		t.Fatalf("unexpected local timings: %+v", totals)
 	}
 	key := worker.ForwardingKey{Function: "resize"}
 	store.RecordForwarding(key, time.Second)
 	store.RecordForwarding(worker.ForwardingKey{Function: "resize", Async: true}, time.Millisecond)
 	remote := store.ForwardingTimings()
-	if len(remote) != 2 || remote[key].RoundTrip != time.Second || remote[key].Count != 1 {
+	if len(remote) != 2 || remote[key].Sum != time.Second || remote[key].Count != 1 {
 		t.Fatalf("unexpected forwarding timings: %+v", remote)
+	}
+}
+
+func TestTimingWindow(t *testing.T) {
+	store := worker.NewStoreWithWindows(3, 2)
+	key := worker.ForwardingKey{Function: "a"}
+	for _, v := range []time.Duration{100, 4, 7, 3, 5} {
+		store.RecordExecution(worker.Execution{Function: "a", Success: true, Timing: worker.LocalTiming{Response: v, Execution: v - 3, Queue: 3}})
+		store.RecordForwarding(key, v)
+	}
+	s := store.LocalTimings()[worker.TimingKey{Function: "a"}]
+	if s.Response.Count != 3 || s.Response.Min != 3 || s.Response.Max != 7 || s.Response.Mean() != 5 || s.Execution.Min != 0 || s.Execution.PositiveCount != 2 || s.ResponseQuantiles.P50 != 5 || s.ResponseQuantiles.P99 != 7 || store.ForwardingTimings()[key] != s.Response {
+		t.Fatalf("unexpected window: %+v", s)
+	}
+	for _, name := range []string{"b", "a", "c", "b"} {
+		store.RecordForwarding(worker.ForwardingKey{Function: name}, 1)
+	}
+	if len(store.LocalTimings()) != 0 || len(store.ForwardingTimings()) != 2 || store.ForwardingTimings()[key].Count != 0 {
+		t.Fatal("eviction must remove all windows of a")
 	}
 }

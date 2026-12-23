@@ -119,6 +119,10 @@ const MAB_REWARD_KEPLER_ZONE = "mab.reward.kepler.zone"
 // port for udp status listener
 const LISTEN_UDP_PORT = "registry.udp.port"
 
+// Timing window size and maximum number of timing functions
+const TIMING_WINDOW_SIZE = "monitoring.timing_window_size"
+const MAX_TIMING_FUNCTIONS = "monitoring.max_timing_functions"
+
 // enable metrics system
 const METRICS_ENABLED = "metrics.enabled"
 

@@ -23,7 +23,23 @@ type Store struct {
 
 var Default = NewStore()
 
-func NewStore() *Store { return &Store{series: newSeries()} }
+const (
+	DefaultWindowSize   = 500
+	DefaultMaxFunctions = 64
+)
+
+func NewStore() *Store {
+	return NewStoreWithWindows(DefaultWindowSize, DefaultMaxFunctions)
+}
+
+func NewStoreWithWindows(size, maxFunctions int) *Store {
+	if size <= 0 || maxFunctions <= 0 {
+		panic("timing window size and function limit must be positive")
+	}
+	return &Store{series: newSeries(), timing: timingStore{
+		size: size, limit: maxFunctions, functions: make(map[string]*functionWindows),
+	}}
+}
 
 // RecordHTTPAdmission counts /invoke attempts before function and payload validation.
 func (s *Store) RecordHTTPAdmission(admitted bool) {

@@ -19,6 +19,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
 	"github.com/serverledge-faas/serverledge/internal/ui"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
@@ -120,7 +121,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	size := config.GetInt(config.TIMING_WINDOW_SIZE, worker.DefaultWindowSize)
+	limit := config.GetInt(config.MAX_TIMING_FUNCTIONS, worker.DefaultMaxFunctions)
+	if size <= 0 || limit <= 0 {
+		fatal("timing window size and function limit must be positive", "size", size, "limit", limit)
+	}
+	worker.Default = worker.NewStoreWithWindows(size, limit)
+
 	logger.Info("local node initialized",
+		"timing_window_size", size, "max_timing_functions", limit,
 		"area", node.LocalNode.Area,
 		"tag", node.LocalNode.MachineTag,
 		"arch", node.LocalNode.Arch,

@@ -1,7 +1,8 @@
 package worker
 
 import (
-	"maps"
+	"container/list"
+	"slices"
 	"sync"
 	"time"
 )
@@ -37,48 +38,64 @@ type LocalTiming struct {
 	Overhead     time.Duration
 }
 
-type LocalTotals struct {
-	Count  uint64
-	Queued uint64
-	Sum    LocalTiming
-}
-
 // ForwardingKey distinguishes synchronous responses from asynchronous acknowledgements.
 type ForwardingKey struct {
 	Function string
 	Async    bool
 }
 
-type ForwardingTotals struct {
-	Count     uint64
-	RoundTrip time.Duration
+type window[T any] struct {
+	values []T
+	next   int
+}
+
+func (w *window[T]) add(value T, size int) {
+	if w.values == nil {
+		w.values = make([]T, 0, size)
+	}
+	if len(w.values) < size {
+		w.values = append(w.values, value)
+		return
+	}
+	w.values[w.next] = value
+	w.next = (w.next + 1) % size
+}
+
+type functionWindows struct {
+	entry     *list.Element
+	local     map[TimingKey]*window[LocalTiming]
+	forwarded map[ForwardingKey]*window[time.Duration]
 }
 
 type timingStore struct {
-	mu        sync.RWMutex
-	local     map[TimingKey]LocalTotals
-	forwarded map[ForwardingKey]ForwardingTotals
+	mu          sync.Mutex
+	size, limit int
+	functions   map[string]*functionWindows
+	recent      list.List
+}
+
+// Only writes refresh recency. Eviction removes all modes of a function together.
+func (t *timingStore) touch(name string) *functionWindows {
+	if f := t.functions[name]; f != nil {
+		t.recent.MoveToFront(f.entry)
+		return f
+	}
+	if len(t.functions) == t.limit {
+		delete(t.functions, t.recent.Remove(t.recent.Back()).(string))
+	}
+	f := &functionWindows{entry: t.recent.PushFront(name), local: make(map[TimingKey]*window[LocalTiming]), forwarded: make(map[ForwardingKey]*window[time.Duration])}
+	t.functions[name] = f
+	return f
 }
 
 func (t *timingStore) recordLocal(key TimingKey, sample LocalTiming) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.local == nil {
-		t.local = make(map[TimingKey]LocalTotals)
+	m := t.touch(key.Function).local
+	if m[key] == nil {
+		m[key] = new(window[LocalTiming])
 	}
-	v := t.local[key]
-	v.Count++
-	if sample.Queue > 0 {
-		v.Queued++
-	}
-	v.Sum.Response += sample.Response
-	v.Sum.Dispatch += sample.Dispatch
-	v.Sum.Queue += sample.Queue
-	v.Sum.Preparation += sample.Preparation
-	v.Sum.Execution += sample.Execution
-	v.Sum.RetryBackoff += sample.RetryBackoff
-	v.Sum.Overhead += sample.Overhead
-	t.local[key] = v
+	m[key].add(sample, t.size)
 }
 
 // RecordForwarding measures a successful outbound HTTP exchange at the sender.
@@ -86,23 +103,99 @@ func (s *Store) RecordForwarding(key ForwardingKey, elapsed time.Duration) {
 	t := &s.timing
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.forwarded == nil {
-		t.forwarded = make(map[ForwardingKey]ForwardingTotals)
+	m := t.touch(key.Function).forwarded
+	if m[key] == nil {
+		m[key] = new(window[time.Duration])
 	}
-	v := t.forwarded[key]
-	v.Count++
-	v.RoundTrip += elapsed
-	t.forwarded[key] = v
+	m[key].add(elapsed, t.size)
 }
 
-func (s *Store) LocalTimings() map[TimingKey]LocalTotals {
-	s.timing.mu.RLock()
-	defer s.timing.mu.RUnlock()
-	return maps.Clone(s.timing.local)
+type DurationStats struct {
+	Count, PositiveCount int
+	Sum, Min, Max        time.Duration
 }
 
-func (s *Store) ForwardingTimings() map[ForwardingKey]ForwardingTotals {
-	s.timing.mu.RLock()
-	defer s.timing.mu.RUnlock()
-	return maps.Clone(s.timing.forwarded)
+func (d DurationStats) Mean() time.Duration {
+	if d.Count == 0 {
+		return 0
+	}
+	return d.Sum / time.Duration(d.Count)
+}
+
+func (d *DurationStats) observe(v time.Duration) {
+	if d.Count == 0 || v < d.Min {
+		d.Min = v
+	}
+	if d.Count == 0 || v > d.Max {
+		d.Max = v
+	}
+	d.Count++
+	if v > 0 {
+		d.PositiveCount++
+	}
+	d.Sum += v
+}
+
+type LocalTimingStats struct {
+	Response, Dispatch, Queue, Preparation, Execution, RetryBackoff, Overhead DurationStats
+	ResponseQuantiles                                                         struct{ P50, P90, P95, P99 time.Duration }
+}
+
+func summarize(samples []LocalTiming) (v LocalTimingStats) {
+	responses := make([]time.Duration, len(samples))
+	for i, x := range samples {
+		responses[i] = x.Response
+		v.Response.observe(x.Response)
+		v.Dispatch.observe(x.Dispatch)
+		v.Queue.observe(x.Queue)
+		v.Preparation.observe(x.Preparation)
+		v.Execution.observe(x.Execution)
+		v.RetryBackoff.observe(x.RetryBackoff)
+		v.Overhead.observe(x.Overhead)
+	}
+	slices.Sort(responses)
+	// Nearest rank, using zero-based indices.
+	q := func(p int) time.Duration { return responses[(p*len(responses)-1)/100] }
+	r := &v.ResponseQuantiles
+	r.P50, r.P90, r.P95, r.P99 = q(50), q(90), q(95), q(99)
+	return
+}
+
+// Copy samples under the lock so aggregation and sorting never block writers.
+func (s *Store) LocalTimings() map[TimingKey]LocalTimingStats {
+	t := &s.timing
+	samples := make(map[TimingKey][]LocalTiming)
+	t.mu.Lock()
+	for _, f := range t.functions {
+		for k, w := range f.local {
+			samples[k] = slices.Clone(w.values)
+		}
+	}
+	t.mu.Unlock()
+	result := make(map[TimingKey]LocalTimingStats, len(samples))
+	for k, x := range samples {
+		result[k] = summarize(x)
+	}
+	return result
+}
+
+func (s *Store) ForwardingTimings() map[ForwardingKey]DurationStats {
+	t := &s.timing
+	samples := make(map[ForwardingKey][]time.Duration)
+	t.mu.Lock()
+	for _, f := range t.functions {
+		for k, w := range f.forwarded {
+			samples[k] = slices.Clone(w.values)
+		}
+	}
+	t.mu.Unlock()
+	result := make(map[ForwardingKey]DurationStats, len(samples))
+	for k, x := range samples {
+		var d DurationStats
+		for _, v := range x {
+			d.observe(v)
+		}
+		result[k] = d
+	}
+	return result
 }
