@@ -13,10 +13,10 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
-	"github.com/serverledge-faas/serverledge/internal/lb"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -82,7 +82,7 @@ type Controller struct {
 	nodes          map[string]*managedNode
 	commands       map[string]*infrascalerv1.ScalingResult
 	commandBatches map[string]*commandBatchState
-	lastTelemetry  lb.RingTelemetrySnapshot
+	lastTelemetry  lbtelemetry.RingTelemetrySnapshot
 	stateVersion   int64
 	metrics        controllerMetrics
 

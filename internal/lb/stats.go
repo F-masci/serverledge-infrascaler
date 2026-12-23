@@ -3,32 +3,17 @@ package lb
 import (
 	"sort"
 	"sync"
-	"sync/atomic"
 
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/serverledge-faas/serverledge/internal/lb/routing"
+	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 )
-
-type lbRuntimeCounters struct {
-	invokeRequests    atomic.Int64
-	nonInvokeRequests atomic.Int64
-	completedRequests atomic.Int64
-	coldStarts        atomic.Int64
-	rejections        atomic.Int64
-	fallbacks         atomic.Int64
-	wakeTriggered     atomic.Int64
-	wakeTimeouts      atomic.Int64
-	targetsAdded      atomic.Int64
-	targetsRemoved    atomic.Int64
-}
 
 var (
-	lbCounters lbRuntimeCounters
-
 	activeBalancerMu sync.RWMutex
-	activeBalancer   middleware.ProxyBalancer
+	activeBalancer   routing.Balancer
 )
 
-func setActiveBalancer(b middleware.ProxyBalancer) {
+func setActiveBalancer(b routing.Balancer) {
 	activeBalancerMu.Lock()
 	activeBalancer = b
 	activeBalancerMu.Unlock()
@@ -65,19 +50,19 @@ type RuntimeStats struct {
 
 // Stats returns a thread-safe live snapshot of the Load Balancer's active rings and counters.
 func Stats() RuntimeStats {
-	tel := RingTelemetry.SnapshotAll(false)
+	tel := lbstats.RingTelemetry.SnapshotAll(false)
 
 	stats := RuntimeStats{
-		InvokeRequests:    lbCounters.invokeRequests.Load(),
-		NonInvokeRequests: lbCounters.nonInvokeRequests.Load(),
-		CompletedRequests: lbCounters.completedRequests.Load(),
-		ColdStarts:        lbCounters.coldStarts.Load(),
-		Rejections:        lbCounters.rejections.Load(),
-		Fallbacks:         lbCounters.fallbacks.Load(),
-		WakeTriggered:     lbCounters.wakeTriggered.Load(),
-		WakeTimeouts:      lbCounters.wakeTimeouts.Load(),
-		TargetsAdded:      lbCounters.targetsAdded.Load(),
-		TargetsRemoved:    lbCounters.targetsRemoved.Load(),
+		InvokeRequests:    lbstats.Counters.InvokeRequests.Load(),
+		NonInvokeRequests: lbstats.Counters.NonInvokeRequests.Load(),
+		CompletedRequests: lbstats.Counters.CompletedRequests.Load(),
+		ColdStarts:        lbstats.Counters.ColdStarts.Load(),
+		Rejections:        lbstats.Counters.Rejections.Load(),
+		Fallbacks:         lbstats.Counters.Fallbacks.Load(),
+		WakeTriggered:     lbstats.Counters.WakeTriggered.Load(),
+		WakeTimeouts:      lbstats.Counters.WakeTimeouts.Load(),
+		TargetsAdded:      lbstats.Counters.TargetsAdded.Load(),
+		TargetsRemoved:    lbstats.Counters.TargetsRemoved.Load(),
 	}
 
 	activeBalancerMu.RLock()
@@ -86,37 +71,12 @@ func Stats() RuntimeStats {
 
 	ringMap := make(map[string]*RingSummary)
 
-	switch bal := b.(type) {
-	case *GeneralLoadBalancer:
-		bal.mu.Lock()
-		for tag, ring := range bal.rings {
-			size := 0
-			if ring != nil {
-				size = ring.Size()
-			}
-			ringMap[tag] = &RingSummary{
-				RingID:      tag,
-				Arch:        bal.tagToArch[tag],
-				Nodes:       size,
-				WakeEnabled: bal.wakeHolder != nil && bal.wakeHolder.IsWakeable(tag),
-			}
-			stats.TotalNodes += size
+	if b != nil {
+		for _, ring := range b.Rings() {
+			ringMap[ring.ID] = &RingSummary{RingID: ring.ID, Arch: ring.Arch, Nodes: ring.Nodes, WakeEnabled: ring.WakeEnabled}
+			stats.TotalNodes += ring.Nodes
 		}
-		bal.mu.Unlock()
-	case *ArchitectureUnawareBalancer:
-		bal.mu.Lock()
-		size := 0
-		if bal.hashRing != nil {
-			size = bal.hashRing.Size()
-		}
-		ringMap["all"] = &RingSummary{
-			RingID: "all",
-			Nodes:  size,
-		}
-		stats.TotalNodes = size
-		bal.mu.Unlock()
 	}
-
 	for ringID, snap := range tel.Rings {
 		rs, ok := ringMap[ringID]
 		if !ok {

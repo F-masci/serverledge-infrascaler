@@ -12,7 +12,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
-	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/lb/topology"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/stretchr/testify/require"
 )
@@ -130,7 +130,7 @@ func TestDeficitFlavorSelectorScaleOutAndScaleIn(t *testing.T) {
 }
 
 func TestHashRingWeightedVirtualNodes(t *testing.T) {
-	ring := lb.NewHashRing(128)
+	ring := topology.NewHashRing(128)
 
 	u1, _ := url.Parse("http://127.0.0.1:13001")
 	u2, _ := url.Parse("http://127.0.0.1:13002")
@@ -147,8 +147,8 @@ func TestHashRingWeightedVirtualNodes(t *testing.T) {
 	}
 
 	nowTs := time.Now().Unix()
-	lb.NodeMetrics.Update(small.Name, 1024, 1024, nowTs, 2.0)
-	lb.NodeMetrics.Update(large.Name, 4096, 4096, nowTs, 8.0)
+	topology.NodeMetrics.Update(small.Name, 1024, 1024, nowTs, 2.0)
+	topology.NodeMetrics.Update(large.Name, 4096, 4096, nowTs, 8.0)
 
 	ring.Add(small)
 	ring.Add(large)

@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
-	"github.com/serverledge-faas/serverledge/internal/lb"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
+	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
 
 // ObserveRing collects a complete RingObservation for this controller's pool by combining:
@@ -83,7 +83,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	// Fetch per-ring traffic telemetry from the Load Balancer (if configured).
-	var lbSnap lb.RingTelemetrySnapshot
+	var lbSnap lbtelemetry.RingTelemetrySnapshot
 	if c.cfg.LBBaseURL != "" {
 		fetched, err := c.fetchLBTelemetry(ctx, resetInterval)
 		if err != nil {
@@ -209,26 +209,26 @@ func (c *Controller) snapshotReadyTargets() []provider.NodeRef {
 }
 
 // fetchLBTelemetry calls GET <LBBaseURL>/telemetry/rings/<ringID>?reset=<reset> on the Load Balancer.
-func (c *Controller) fetchLBTelemetry(ctx context.Context, reset bool) (lb.RingTelemetrySnapshot, error) {
+func (c *Controller) fetchLBTelemetry(ctx context.Context, reset bool) (lbtelemetry.RingTelemetrySnapshot, error) {
 	base := strings.TrimRight(c.cfg.LBBaseURL, "/")
 	endpoint := fmt.Sprintf("%s/telemetry/rings/%s?reset=%t", base, url.PathEscape(c.cfg.RingID), reset)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return lb.RingTelemetrySnapshot{}, err
+		return lbtelemetry.RingTelemetrySnapshot{}, err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return lb.RingTelemetrySnapshot{}, err
+		return lbtelemetry.RingTelemetrySnapshot{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return lb.RingTelemetrySnapshot{}, fmt.Errorf("LB telemetry returned status %d", resp.StatusCode)
+		return lbtelemetry.RingTelemetrySnapshot{}, fmt.Errorf("LB telemetry returned status %d", resp.StatusCode)
 	}
-	var snap lb.RingTelemetrySnapshot
+	var snap lbtelemetry.RingTelemetrySnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return lb.RingTelemetrySnapshot{}, err
+		return lbtelemetry.RingTelemetrySnapshot{}, err
 	}
 	return snap, nil
 }

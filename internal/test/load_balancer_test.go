@@ -18,7 +18,9 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/cache"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/lb"
-	"github.com/serverledge-faas/serverledge/internal/mab"
+	"github.com/serverledge-faas/serverledge/internal/lb/mab"
+	"github.com/serverledge-faas/serverledge/internal/lb/routing"
+	"github.com/serverledge-faas/serverledge/internal/lb/topology"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 
 	"github.com/serverledge-faas/serverledge/utils"
@@ -116,7 +118,7 @@ type lbTargetSpec struct {
 // Resource admission uses the real metric cache and MemoryChecker, rather than
 // replacing private hash rings with a test-only implementation.
 type generalLBFixture struct {
-	balancer *lb.GeneralLoadBalancer
+	balancer *routing.ArchitectureAwareBalancer
 	targets  []*middleware.ProxyTarget
 	endpoint *url.URL
 }
@@ -140,7 +142,7 @@ func newGeneralLBFixture(t *testing.T, specs ...lbTargetSpec) *generalLBFixture 
 	for _, spec := range specs {
 		fixture.targets = append(fixture.targets, fixture.target(t, spec))
 	}
-	fixture.balancer = lb.NewGeneralLoadBalancer(fixture.targets)
+	fixture.balancer = routing.NewArchitectureAwareBalancer(fixture.targets)
 	// Remove only these targets and metrics before closing the status responder.
 	t.Cleanup(func() {
 		for _, target := range fixture.targets {
@@ -199,7 +201,7 @@ func (f *generalLBFixture) ordinary() *middleware.ProxyTarget {
 }
 
 func setLBResources(target *middleware.ProxyTarget, memory int64, cpu float64) {
-	lb.NodeMetrics.Update(target.Name, memory, 1000000, time.Now().Unix(), cpu)
+	topology.NodeMetrics.Update(target.Name, memory, 1000000, time.Now().Unix(), cpu)
 }
 
 // TestGeneralLoadBalancerDynamicRings verifies dynamic rings using the selected LB strategy.

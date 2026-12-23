@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
-	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/lb/wake"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	"google.golang.org/grpc"
 )
 
 func TestWakeOnDemandHolderNilSafeAndRegistration(t *testing.T) {
-	var nilHolder *lb.WakeOnDemandHolder
+	var nilHolder *wake.Holder
 	if nilHolder.IsWakeable("amd64") {
 		t.Fatal("nil holder must not report any ring as wakeable")
 	}
@@ -29,7 +29,7 @@ func TestWakeOnDemandHolderNilSafeAndRegistration(t *testing.T) {
 	nilHolder.RegisterRing("amd64", "amd64", time.Second, nil)
 	nilHolder.NotifyReady("amd64")
 
-	holder := lb.NewWakeOnDemandHolder(2 * time.Second)
+	holder := wake.NewHolder(2 * time.Second)
 	holder.RegisterRing("", "amd64", time.Second, nil)
 	if holder.IsWakeable("") {
 		t.Fatal("empty ringID must not be registered")
@@ -54,7 +54,7 @@ func TestWakeOnDemandHolderNilSafeAndRegistration(t *testing.T) {
 	}
 
 	// Zero-default holder ignores rings with <= 0 timeout.
-	zeroHolder := lb.NewWakeOnDemandHolder(0)
+	zeroHolder := wake.NewHolder(0)
 	zeroHolder.RegisterRing("cold", "amd64", 0, nil)
 	if zeroHolder.IsWakeable("cold") {
 		t.Fatal("expected ring with 0 timeout and 0 default to be ignored")
@@ -62,7 +62,7 @@ func TestWakeOnDemandHolderNilSafeAndRegistration(t *testing.T) {
 }
 
 func TestWakeOnDemandHolderCoalescesWakeAndReleasesAllWaiters(t *testing.T) {
-	holder := lb.NewWakeOnDemandHolder(2 * time.Second)
+	holder := wake.NewHolder(2 * time.Second)
 	var wakeCalls atomic.Int32
 	wakeStarted := make(chan struct{}, 1)
 
@@ -111,7 +111,7 @@ func TestWakeOnDemandHolderCoalescesWakeAndReleasesAllWaiters(t *testing.T) {
 }
 
 func TestWakeOnDemandHolderTimeoutCancelAndWakerFailureReset(t *testing.T) {
-	holder := lb.NewWakeOnDemandHolder(80 * time.Millisecond)
+	holder := wake.NewHolder(80 * time.Millisecond)
 	var attempts atomic.Int32
 	secondAttempt := make(chan struct{}, 1)
 	holder.RegisterRing("arm64", "arm64", 60*time.Millisecond, func(_ context.Context, _ string) error {
@@ -174,7 +174,7 @@ func TestNewGRPCRingWakerSuccessAndRejection(t *testing.T) {
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 
-	waker := lb.NewGRPCRingWaker(lis.Addr().String())
+	waker := wake.NewGRPCWaker(lis.Addr().String())
 	if err := waker(context.Background(), "amd64"); err != nil {
 		t.Fatalf("expected WakeRing ACCEPTED to succeed, got %v", err)
 	}

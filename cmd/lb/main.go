@@ -15,8 +15,8 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/logging"
-	"github.com/serverledge-faas/serverledge/internal/mab"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/ui"
@@ -134,7 +134,6 @@ func main() {
 	}
 
 	mab.InitBanditManager()
-	lb.RegisterTransferControlRoutes(e)
 
 	if tuiActive {
 		dashboard = lb.NewDashboard(lb.DashboardMeta{

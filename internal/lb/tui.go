@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/lb/routing/policy"
 	"github.com/serverledge-faas/serverledge/internal/ui"
 )
 
@@ -19,7 +20,7 @@ type DashboardMeta struct {
 func NewDashboard(meta DashboardMeta, uiCfg ui.Config, logs *ui.LogBuffer, color bool) *ui.Dashboard {
 	port := config.GetInt(config.API_PORT, 1323)
 	archAware := config.GetBool(config.Arch_AWARENESS, false)
-	mode := config.GetString(config.LB_MODE, RR)
+	mode := config.GetString(config.LB_MODE, policy.RR)
 	replicas := config.GetInt(config.REPLICAS, 128)
 	refreshS := config.GetInt(config.LB_REFRESH_INTERVAL, 30)
 	holdS := config.GetFloat(config.LB_HOLD_TIMEOUT_S, 0.0)

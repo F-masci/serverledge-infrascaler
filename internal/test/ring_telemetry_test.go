@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/serverledge-faas/serverledge/internal/lb"
+	lbapi "github.com/serverledge-faas/serverledge/internal/lb/api"
+	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
+	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
 
 func almostEqual(a, b, eps float64) bool {
@@ -17,7 +19,7 @@ func almostEqual(a, b, eps float64) bool {
 }
 
 func TestRingTelemetryCompletionAndReset(t *testing.T) {
-	tracker := lb.NewRingTelemetryTracker()
+	tracker := lbstats.NewRingTelemetryTracker()
 	tracker.EnsureRing("arm64")
 
 	reqA := tracker.StartRequest("arm64")
@@ -75,24 +77,24 @@ func TestRingTelemetryCompletionAndReset(t *testing.T) {
 }
 
 func TestRingTelemetryHTTPEndpoints(t *testing.T) {
-	lb.RingTelemetry.Reset()
-	t.Cleanup(lb.RingTelemetry.Reset)
+	lbstats.RingTelemetry.Reset()
+	t.Cleanup(lbstats.RingTelemetry.Reset)
 
 	e := echo.New()
-	lb.RegisterTelemetryRoutes(e)
+	lbapi.RegisterTelemetryRoutes(e)
 
-	handle := lb.RingTelemetry.StartRequest("amd64")
-	lb.RingTelemetry.RecordRejection("arm64")
+	handle := lbstats.RingTelemetry.StartRequest("amd64")
+	lbstats.RingTelemetry.RecordRejection("arm64")
 
 	// GET /telemetry/rings without reset should report both rings.
-	req := httptest.NewRequest(http.MethodGet, lb.TelemetryRingsPath, nil)
+	req := httptest.NewRequest(http.MethodGet, lbapi.TelemetryRingsPath, nil)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 from %s, got %d: %s", lb.TelemetryRingsPath, rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 from %s, got %d: %s", lbapi.TelemetryRingsPath, rec.Code, rec.Body.String())
 	}
 
-	var zoneSnap lb.ZoneTelemetrySnapshot
+	var zoneSnap lbtelemetry.ZoneTelemetrySnapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &zoneSnap); err != nil {
 		t.Fatalf("failed to decode ZoneTelemetrySnapshot: %v", err)
 	}
@@ -110,7 +112,7 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	if recArm.Code != http.StatusOK {
 		t.Fatalf("expected 200 for arm64 telemetry, got %d", recArm.Code)
 	}
-	var armSnap lb.RingTelemetrySnapshot
+	var armSnap lbtelemetry.RingTelemetrySnapshot
 	if err := json.Unmarshal(recArm.Body.Bytes(), &armSnap); err != nil {
 		t.Fatalf("failed to decode arm64 snapshot: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	reqArm2 := httptest.NewRequest(http.MethodGet, "/telemetry/rings/arm64", nil)
 	recArm2 := httptest.NewRecorder()
 	e.ServeHTTP(recArm2, reqArm2)
-	var armSnap2 lb.RingTelemetrySnapshot
+	var armSnap2 lbtelemetry.RingTelemetrySnapshot
 	if err := json.Unmarshal(recArm2.Body.Bytes(), &armSnap2); err != nil {
 		t.Fatalf("failed to decode arm64 post-reset snapshot: %v", err)
 	}
@@ -131,11 +133,11 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	}
 
 	// Completing the amd64 request clears its backlog.
-	lb.RingTelemetry.FinishRequest(handle, false)
+	lbstats.RingTelemetry.FinishRequest(handle, false)
 	reqAmd := httptest.NewRequest(http.MethodGet, "/telemetry/rings/amd64", nil)
 	recAmd := httptest.NewRecorder()
 	e.ServeHTTP(recAmd, reqAmd)
-	var amdSnap lb.RingTelemetrySnapshot
+	var amdSnap lbtelemetry.RingTelemetrySnapshot
 	if err := json.Unmarshal(recAmd.Body.Bytes(), &amdSnap); err != nil {
 		t.Fatalf("failed to decode amd64 snapshot: %v", err)
 	}
@@ -150,7 +152,7 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	if recUnknown.Code != http.StatusOK {
 		t.Fatalf("expected 200 for idle ring, got %d", recUnknown.Code)
 	}
-	var unknownSnap lb.RingTelemetrySnapshot
+	var unknownSnap lbtelemetry.RingTelemetrySnapshot
 	if err := json.Unmarshal(recUnknown.Body.Bytes(), &unknownSnap); err != nil {
 		t.Fatalf("failed to decode idle ring snapshot: %v", err)
 	}

@@ -21,9 +21,11 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
-	"github.com/serverledge-faas/serverledge/internal/lb"
+	"github.com/serverledge-faas/serverledge/internal/lb/wake"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
+	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
+	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 
 	"github.com/serverledge-faas/serverledge/utils"
 	"google.golang.org/grpc"
@@ -312,7 +314,7 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 		if r.URL.Query().Get("reset") == "true" {
 			lbResetSeen.Store(true)
 		}
-		_ = json.NewEncoder(w).Encode(lb.RingTelemetrySnapshot{
+		_ = json.NewEncoder(w).Encode(lbtelemetry.RingTelemetrySnapshot{
 			RingID:                "amd64",
 			RecentArrivals:        15,
 			BacklogCount:          2,
@@ -790,7 +792,7 @@ func TestPrometheusContainerMeter(t *testing.T) {
 
 func TestScaleToZeroWakeOnDemandAndTimeout(t *testing.T) {
 	// Case 1: 3 concurrent requests arrive on a 0-node ring -> waker triggers once, all 3 wake up on NotifyReady.
-	holder := lb.NewWakeOnDemandHolder(0)
+	holder := wake.NewHolder(0)
 	var wakeCalls atomic.Int32
 	holder.RegisterRing("amd64", "amd64", 500*time.Millisecond, func(_ context.Context, ringID string) error {
 		wakeCalls.Add(1)
@@ -828,7 +830,7 @@ func TestScaleToZeroWakeOnDemandAndTimeout(t *testing.T) {
 }
 
 func TestMABTelemetryRatesAndPerRingSnapshot(t *testing.T) {
-	tracker := lb.NewRingTelemetryTracker()
+	tracker := lbstats.NewRingTelemetryTracker()
 	// 4 selections on arm: 2 executed on arm, 1 fallback to x86, 1 rejected ("")
 	tracker.RecordMABSelection("arm", "arm")
 	tracker.RecordMABSelection("arm", "arm")
