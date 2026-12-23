@@ -76,7 +76,7 @@ func SubmitAsyncRequest(r *function.Request) {
 func submit(r *function.Request, async bool) (*function.ExecutionReport, error) {
 	reply := make(chan policy.Decision, 1)
 	pending := &policy.Request{Request: r, Reply: reply}
-	worker.Default.RecordSubmission(async)
+	worker.Default.RecordSubmission(r.Fun.Name, async)
 	requests <- pending
 
 	if !async && telemetry.DefaultTracer != nil {
@@ -96,7 +96,7 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 		worker.Default.RecordDrop(r.Fun.Name, async, decision.Reason, time.Since(r.Arrival))
 		return nil, node.OutOfResourcesErr
 	case policy.ExecuteRemote:
-		worker.Default.RecordOffload()
+		worker.Default.RecordOffload(r.Fun.Name)
 		report, err := forwarding.Send(r, decision.RemoteHost, async)
 		worker.Default.RecordOffloadResult(r.Fun.Name, async, err != nil, time.Since(r.Arrival))
 		if err != nil {

@@ -1,9 +1,7 @@
 package worker
 
 import (
-	"container/list"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -61,55 +59,30 @@ func (w *window[T]) add(value T, size int) {
 	w.next = (w.next + 1) % size
 }
 
-// Classify at execution time so later target changes do not affect past samples.
-type localSample struct {
-	LocalTiming
-	hasSLO, met bool
-}
+// Parallel rings avoid padding each seven-duration sample to 64 bytes.
+type sloOutcome uint8
 
-type functionWindows struct {
-	entry     *list.Element
-	local     map[TimingKey]*window[localSample]
-	forwarded map[ForwardingKey]*window[time.Duration]
-}
+const (
+	noSLO sloOutcome = iota
+	sloMet
+	sloViolated
+)
 
-type timingStore struct {
-	mu          sync.Mutex
-	size, limit int
-	functions   map[string]*functionWindows
-	recent      list.List
-}
-
-// Only writes refresh recency. Eviction removes all modes of a function together.
-func (t *timingStore) touch(name string) *functionWindows {
-	if f := t.functions[name]; f != nil {
-		t.recent.MoveToFront(f.entry)
-		return f
-	}
-	if len(t.functions) == t.limit {
-		delete(t.functions, t.recent.Remove(t.recent.Back()).(string))
-	}
-	f := &functionWindows{entry: t.recent.PushFront(name), local: make(map[TimingKey]*window[localSample]), forwarded: make(map[ForwardingKey]*window[time.Duration])}
-	t.functions[name] = f
-	return f
-}
-
-func (t *timingStore) recordLocal(key TimingKey, sample localSample) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	m := t.touch(key.Function).local
-	if m[key] == nil {
-		m[key] = new(window[localSample])
-	}
-	m[key].add(sample, t.size)
+type localWindow struct {
+	samples  window[LocalTiming]
+	outcomes window[sloOutcome]
 }
 
 // RecordForwarding measures a successful outbound HTTP exchange at the sender.
 func (s *Store) RecordForwarding(key ForwardingKey, elapsed time.Duration) {
-	t := &s.timing
+	t := &s.registry
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	m := t.touch(key.Function).forwarded
+	f := t.touch(key.Function)
+	if f.forwarded == nil {
+		f.forwarded = make(map[ForwardingKey]*window[time.Duration])
+	}
+	m := f.forwarded
 	if m[key] == nil {
 		m[key] = new(window[time.Duration])
 	}
@@ -148,15 +121,14 @@ type LocalTimingStats struct {
 	ResponseQuantiles                                                         struct{ P50, P90, P95, P99 time.Duration }
 }
 
-func summarize(samples []localSample) (v LocalTimingStats) {
+func summarize(samples []LocalTiming, outcomes []sloOutcome) (v LocalTimingStats) {
 	responses := make([]time.Duration, len(samples))
 	for i, x := range samples {
-		if x.hasSLO {
-			if x.met {
-				v.SLOMet++
-			} else {
-				v.SLOViolated++
-			}
+		switch outcomes[i] {
+		case sloMet:
+			v.SLOMet++
+		case sloViolated:
+			v.SLOViolated++
 		}
 		responses[i] = x.Response
 		v.Response.observe(x.Response)
@@ -175,42 +147,9 @@ func summarize(samples []localSample) (v LocalTimingStats) {
 	return
 }
 
-// Copy samples under the lock so aggregation and sorting never block writers.
-func (s *Store) LocalTimings() map[TimingKey]LocalTimingStats {
-	t := &s.timing
-	samples := make(map[TimingKey][]localSample)
-	t.mu.Lock()
-	for _, f := range t.functions {
-		for k, w := range f.local {
-			samples[k] = slices.Clone(w.values)
-		}
+func durations(values []time.Duration) (v DurationStats) {
+	for _, x := range values {
+		v.observe(x)
 	}
-	t.mu.Unlock()
-	result := make(map[TimingKey]LocalTimingStats, len(samples))
-	for k, x := range samples {
-		result[k] = summarize(x)
-	}
-	return result
+	return
 }
-
-func (s *Store) ForwardingTimings() map[ForwardingKey]DurationStats {
-	t := &s.timing
-	samples := make(map[ForwardingKey][]time.Duration)
-	t.mu.Lock()
-	for _, f := range t.functions {
-		for k, w := range f.forwarded {
-			samples[k] = slices.Clone(w.values)
-		}
-	}
-	t.mu.Unlock()
-	result := make(map[ForwardingKey]DurationStats, len(samples))
-	for k, x := range samples {
-		var d DurationStats
-		for _, v := range x {
-			d.observe(v)
-		}
-		result[k] = d
-	}
-	return result
-}
-func (s *Store) WindowSize() int { return s.timing.size }

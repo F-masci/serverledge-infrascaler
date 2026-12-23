@@ -24,38 +24,41 @@ type MonitoringPool struct {
 
 // MonitoringStats defines the stats object in version 1 of /monitoring.
 type MonitoringStats struct {
-	QueueLength      int64                  `json:"queue_length"`
-	QueueCapacity    int64                  `json:"queue_capacity"`
-	LocalDecisions   int64                  `json:"local_decisions_total"`
-	OffloadFailures  int64                  `json:"offload_failures_total"`
-	DropReasons      map[string]int64       `json:"drops_by_reason_total"`
-	SLOEvaluated     int64                  `json:"slo_evaluated_total"`
-	SLOMet           int64                  `json:"slo_met_total"`
-	SLOViolated      int64                  `json:"slo_violated_total"`
-	WindowSize       int                    `json:"timing_window_size"`
-	Local            []MonitoringLocal      `json:"local_timings"`
-	Forwarded        []MonitoringForwarding `json:"forwarding_timings"`
-	HTTPReceived     int64                  `json:"http_received_total"`
-	HTTPAdmitted     int64                  `json:"http_admitted_total"`
-	DrainRejections  int64                  `json:"drain_rejections_total"`
-	Draining         bool                   `json:"draining"`
-	InFlight         int64                  `json:"in_flight"`
-	UsedCPUs         float64                `json:"cpu_allocated"`
-	TotalCPUs        float64                `json:"cpu_total"`
-	BusyMemMB        int64                  `json:"memory_busy_mb"`
-	WarmMemMB        int64                  `json:"memory_warm_mb"`
-	TotalMemMB       int64                  `json:"memory_total_mb"`
-	BusyContainers   int                    `json:"containers_busy"`
-	WarmContainers   int                    `json:"containers_warm"`
-	SyncSubmissions  int64                  `json:"sync_submissions_total"`
-	AsyncSubmissions int64                  `json:"async_submissions_total"`
-	InvocationsOK    int64                  `json:"local_success_total"`
-	InvocationsFail  int64                  `json:"local_failure_total"`
-	WarmStarts       int64                  `json:"warm_starts_total"`
-	ColdStarts       int64                  `json:"cold_starts_total"`
-	Drops            int64                  `json:"drops_total"`
-	Offloads         int64                  `json:"offloads_total"`
-	Pools            []MonitoringPool       `json:"pools"`
+	LifecycleWindowSize int                    `json:"lifecycle_window_size"`
+	Lifecycle           MonitoringContainers   `json:"container_lifecycle"`
+	Functions           []MonitoringFunction   `json:"functions"`
+	QueueLength         int64                  `json:"queue_length"`
+	QueueCapacity       int64                  `json:"queue_capacity"`
+	LocalDecisions      int64                  `json:"local_decisions_total"`
+	OffloadFailures     int64                  `json:"offload_failures_total"`
+	DropReasons         map[string]int64       `json:"drops_by_reason_total"`
+	SLOEvaluated        int64                  `json:"slo_evaluated_total"`
+	SLOMet              int64                  `json:"slo_met_total"`
+	SLOViolated         int64                  `json:"slo_violated_total"`
+	WindowSize          int                    `json:"timing_window_size"`
+	Local               []MonitoringLocal      `json:"local_timings"`
+	Forwarded           []MonitoringForwarding `json:"forwarding_timings"`
+	HTTPReceived        int64                  `json:"http_received_total"`
+	HTTPAdmitted        int64                  `json:"http_admitted_total"`
+	DrainRejections     int64                  `json:"drain_rejections_total"`
+	Draining            bool                   `json:"draining"`
+	InFlight            int64                  `json:"in_flight"`
+	UsedCPUs            float64                `json:"cpu_allocated"`
+	TotalCPUs           float64                `json:"cpu_total"`
+	BusyMemMB           int64                  `json:"memory_busy_mb"`
+	WarmMemMB           int64                  `json:"memory_warm_mb"`
+	TotalMemMB          int64                  `json:"memory_total_mb"`
+	BusyContainers      int                    `json:"containers_busy"`
+	WarmContainers      int                    `json:"containers_warm"`
+	SyncSubmissions     int64                  `json:"sync_submissions_total"`
+	AsyncSubmissions    int64                  `json:"async_submissions_total"`
+	InvocationsOK       int64                  `json:"local_success_total"`
+	InvocationsFail     int64                  `json:"local_failure_total"`
+	WarmStarts          int64                  `json:"warm_starts_total"`
+	ColdStarts          int64                  `json:"cold_starts_total"`
+	Drops               int64                  `json:"drops_total"`
+	Offloads            int64                  `json:"offloads_total"`
+	Pools               []MonitoringPool       `json:"pools"`
 }
 
 // WorkerSnapshot is the JSON response for GET /monitoring.
@@ -97,8 +100,12 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 	for i, p := range s.Containers.Pools {
 		pools[i] = MonitoringPool{Function: p.Function, Busy: p.Busy, Warm: p.Warm}
 	}
+	registry := worker.Default.RegistrySnapshot()
 	v := MonitoringStats{
-		QueueLength: s.Scheduling.QueueLength, QueueCapacity: s.Scheduling.QueueCapacity,
+		LifecycleWindowSize: registry.LifecycleWindowSize,
+		Lifecycle:           monitoringContainers(registry.Containers),
+		Functions:           make([]MonitoringFunction, 0, len(registry.Functions)),
+		QueueLength:         s.Scheduling.QueueLength, QueueCapacity: s.Scheduling.QueueCapacity,
 		LocalDecisions: s.Scheduling.LocalDecisions, OffloadFailures: s.Scheduling.OffloadFailures,
 		DropReasons: map[string]int64{
 			"insufficient_resources":   s.Scheduling.DropReasons[worker.InsufficientResources],
@@ -109,7 +116,7 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 			"offloading_disabled":      s.Scheduling.DropReasons[worker.OffloadingDisabled],
 		},
 		SLOEvaluated: s.Executions.SLOMet + s.Executions.SLOViolated, SLOMet: s.Executions.SLOMet, SLOViolated: s.Executions.SLOViolated,
-		WindowSize:       worker.Default.WindowSize(),
+		WindowSize:       registry.WindowSize,
 		HTTPReceived:     s.Admission.HTTPReceived,
 		HTTPAdmitted:     s.Admission.HTTPAdmitted,
 		DrainRejections:  s.Admission.DrainRejections,
@@ -132,7 +139,19 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 		ColdStarts:       s.Executions.ColdStarts,
 		Pools:            pools,
 	}
-	local := worker.Default.LocalTimings()
+	for _, f := range registry.Functions {
+		w := f.Workload
+		v.Functions = append(v.Functions, MonitoringFunction{
+			Function: f.Name, Generation: f.Generation,
+			Workload: MonitoringWorkload{
+				Submissions: w.Submissions, Successes: w.Successes, Failures: w.Failures,
+				WarmStarts: w.WarmStarts, ColdStarts: w.ColdStarts, Drops: w.Drops,
+				Offloads: w.Offloads, OffloadFailures: w.OffloadFailures,
+			},
+			Containers: monitoringContainers(f.Containers),
+		})
+	}
+	local := registry.Local
 	v.Local = make([]MonitoringLocal, 0, len(local))
 	for key, t := range local {
 		q := t.ResponseQuantiles
@@ -155,7 +174,7 @@ func monitoringStats(s worker.RuntimeStats) MonitoringStats {
 		}
 		return !a.Warm && b.Warm
 	})
-	remote := worker.Default.ForwardingTimings()
+	remote := registry.Forwarded
 	v.Forwarded = make([]MonitoringForwarding, 0, len(remote))
 	for key, t := range remote {
 		v.Forwarded = append(v.Forwarded, MonitoringForwarding{Function: key.Function, Async: key.Async, RoundTrip: monitoringDuration(t)})

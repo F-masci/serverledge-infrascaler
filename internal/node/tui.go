@@ -124,6 +124,32 @@ func nodeDashboardSections(width, rows int) []ui.Section {
 	}
 	sections = append(sections, recentSection(width, min(5, rows-3)))
 	rows -= 8
+	if rows > 0 && rows < 4 && width >= 68 {
+		life, _ := worker.Default.RecentWorkloads(0)
+		sections[0].Lines = append(sections[0].Lines, fmt.Sprintf("Created %d cold / %d prewarm · %d expired / %d evicted", life.ColdCreated, life.PrewarmCreated, life.Expired, life.Evicted))
+		rows--
+	}
+	if rows >= 4 && width >= 68 {
+		life, functions := worker.Default.RecentWorkloads(5)
+		lines := []string{
+			fmt.Sprintf("Created %d cold / %d prewarm · %d failed · %d evicted (%d MB)", life.ColdCreated, life.PrewarmCreated, life.CreationFailures, life.Evicted, life.EvictedMB),
+			fmt.Sprintf("Expired %d · prewarm %d used / %d discarded unused", life.Expired, life.PrewarmUsed, life.PrewarmUnused),
+		}
+		if rows >= 5 && life.Lifetime.Count > 0 {
+			lines = append(lines, fmt.Sprintf("Mean life %s · idle %s · %.1f uses · %.1f%% busy", life.Lifetime.Mean().Round(time.Millisecond), life.Idle.Mean().Round(time.Millisecond), life.Invocations.Mean(), life.Utilization()*100))
+		}
+		sections = append(sections, ui.Section{Title: "Container lifecycle", Lines: lines})
+		rows -= len(lines) + 2
+		if rows >= 4 && len(functions) > 0 {
+			lines = []string{"Function                 OK   Fail   Drop  Remote   Cold   Warm"}
+			for _, f := range functions[:min(rows-3, len(functions))] {
+				w := f.Workload
+				lines = append(lines, fmt.Sprintf("%-20.20s %6d %6d %6d %7d %6d %6d", cleanName(f.Name), w.Successes, w.Failures, w.Drops, w.Offloads, w.ColdStarts, w.WarmStarts))
+			}
+			sections = append(sections, ui.Section{Title: "Recent functions · current generation", Lines: lines})
+			rows -= len(lines) + 2
+		}
+	}
 	if rows >= 4 && q.Drops > 0 {
 		d := q.DropReasons
 		sections = append(sections, ui.Section{Title: "Scheduler drops · since start", Lines: []string{

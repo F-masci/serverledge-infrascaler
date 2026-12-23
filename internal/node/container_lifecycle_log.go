@@ -8,6 +8,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 const containerLifecycleLogEnv = "SERVERLEDGE_CONTAINER_LIFECYCLE_LOG"
@@ -91,7 +92,13 @@ func logContainerCreated(cont *container.Container, fun *function.Function, star
 // With logging enabled, the function reads the configured container memory
 // before destruction and emits the destruction event only after a successful
 // destroy.
-func destroyContainerWithLifecycle(id container.ContainerID, functionName string, reason string) error {
+func destroyContainerWithLifecycle(cont *container.Container, functionName string, reason worker.RemovalReason, releasedMB int64) (destroyErr error) {
+	id := cont.ID
+	at := time.Now()
+	defer func() {
+		worker.Default.RecordRemoval(functionName, cont.Lifecycle, reason, at, releasedMB, destroyErr == nil)
+	}()
+
 	if !containerLifecycleLoggingEnabled() {
 		stopContainerMemoryMonitor(id)
 

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/serverledge-faas/serverledge/internal/profiling"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // A Factory to create and manage container.
@@ -43,6 +44,7 @@ type ContainerOptions struct {
 type ContainerID = string
 
 type Container struct {
+	Lifecycle      worker.Lifecycle
 	ID             ContainerID
 	RequestsCount  int16
 	ExpirationTime int64

@@ -76,20 +76,20 @@ type Execution struct {
 
 func (s *Store) RecordExecution(e Execution) {
 	s.recordInvocation(e.Warm, e.Success)
-	sample := localSample{LocalTiming: e.Timing, hasSLO: e.Success && e.Timing.Response > 0 && e.SLOTargetS > 0, met: e.Timing.Response.Seconds() <= e.SLOTargetS}
-	s.history.add(Invocation{Function: e.Function, Async: e.Async, Warm: e.Warm, Failed: !e.Success, Elapsed: e.Timing.Response, SLOEvaluated: sample.hasSLO, SLOMet: sample.hasSLO && sample.met})
+	outcome := noSLO
+	if e.Success && e.Timing.Response > 0 && e.SLOTargetS > 0 {
+		if e.Timing.Response.Seconds() <= e.SLOTargetS {
+			outcome = sloMet
+			s.sloMet.Add(1)
+		} else {
+			outcome = sloViolated
+			s.sloViolated.Add(1)
+		}
+	}
+	s.registry.recordExecution(e, outcome)
+	s.history.add(Invocation{Function: e.Function, Async: e.Async, Warm: e.Warm, Failed: !e.Success, Elapsed: e.Timing.Response, SLOEvaluated: outcome != noSLO, SLOMet: outcome == sloMet})
 	if !e.Success {
 		return
-	}
-	if e.Timing.Response > 0 {
-		if sample.hasSLO {
-			if sample.met {
-				s.sloMet.Add(1)
-			} else {
-				s.sloViolated.Add(1)
-			}
-		}
-		s.timing.recordLocal(TimingKey{Function: e.Function, Async: e.Async, Warm: e.Warm}, sample)
 	}
 	if !s.details.Load() {
 		return

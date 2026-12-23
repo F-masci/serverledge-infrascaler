@@ -37,16 +37,27 @@ func (s *Store) SetQueue(length, capacity int) {
 }
 
 func (s *Store) RecordLocalDecision() { s.scheduler.local.Add(1) }
-func (s *Store) RecordOffload()       { s.scheduler.remote.Add(1) }
+func (s *Store) RecordOffload(function string) {
+	s.scheduler.remote.Add(1)
+	s.registry.mu.Lock()
+	s.registry.touch(function).workload.Offloads++
+	s.registry.mu.Unlock()
+}
 func (s *Store) RecordOffloadResult(function string, async, failed bool, elapsed time.Duration) {
 	if failed {
 		s.scheduler.remoteFailures.Add(1)
+		s.registry.mu.Lock()
+		s.registry.touch(function).workload.OffloadFailures++
+		s.registry.mu.Unlock()
 	}
 	s.history.add(Invocation{Function: function, Async: async, Remote: true, Failed: failed, Elapsed: elapsed})
 }
 
 func (s *Store) RecordDrop(function string, async bool, reason DropReason, elapsed time.Duration) {
 	s.scheduler.drops[reason].Add(1)
+	s.registry.mu.Lock()
+	s.registry.touch(function).workload.Drops++
+	s.registry.mu.Unlock()
 	s.history.add(Invocation{Function: function, Async: async, Dropped: true, Reason: reason, Elapsed: elapsed})
 }
 

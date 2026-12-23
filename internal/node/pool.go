@@ -9,6 +9,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/logging"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 type ContainerPool struct {
@@ -99,6 +100,7 @@ func acquireWarmContainer(f *function.Function) (*container.Container, error) {
 		// 1. try to reuse a running container
 		c, found := fp.getReusableContainer(f.MaxConcurrency)
 		if found {
+			worker.Default.RecordReuse(f.Name, &c.Lifecycle, time.Now())
 			c.RequestsCount += 1
 			logging.L().Debug("reusing busy container", "container_id", c.ID, "function", f.Name)
 			return c, nil
@@ -118,6 +120,7 @@ func acquireWarmContainer(f *function.Function) (*container.Container, error) {
 	LocalResources.usedCPUs += f.CPUDemand
 
 	// add container to the busy pool
+	worker.Default.RecordReuse(f.Name, &c.Lifecycle, time.Now())
 	c.RequestsCount = 1
 	fp.busy = append(fp.busy, c)
 
@@ -175,7 +178,9 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 
 		// finally, we add the container to the idle pool
 		d := time.Duration(config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600)) * time.Second
-		cont.ExpirationTime = time.Now().Add(d).UnixNano()
+		now := time.Now()
+		cont.Lifecycle.Idle(now)
+		cont.ExpirationTime = now.Add(d).UnixNano()
 		fp.idle = append(fp.idle, cont)
 
 		LocalResources.usedCPUs -= f.CPUDemand
@@ -209,7 +214,9 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 // function, assuming that the required CPU and memory resources have been
 // already been acquired.
 func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool, forceImagePull bool) (*container.Container, error) {
+	started := time.Now()
 	cont, err := container.CreateContainer(fun, forceImagePull)
+	life := worker.Default.RecordCreation(fun.Name, startAsIdle, started, time.Now(), err == nil)
 
 	if err != nil {
 		logging.L().Error("failed container creation", "function", fun.Name, "err", err)
@@ -228,6 +235,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		return nil, err
 	}
 
+	cont.Lifecycle = life
 	fp := GetContainerPool(fun)
 	if startAsIdle {
 		d := time.Duration(config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600)) * time.Second
@@ -244,25 +252,12 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 
 func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback func(cont *container.Container), errCallback func(e error)) {
 	go func() {
-		cont, err := container.CreateContainer(fun, false)
+		cont, err := NewContainerWithAcquiredResources(fun, false, false)
 		if err != nil {
-			logging.L().Error("failed container creation", "function", fun.Name, "err", err)
-			LocalResources.Lock()
-			LocalResources.busyPoolUsedMem -= fun.MemoryMB
-			LocalResources.usedCPUs -= fun.CPUDemand
-			LocalResources.Unlock()
 			// Notify only after releasing the reservation and its lock.
 			errCallback(err)
 			return
 		}
-
-		LocalResources.Lock()
-		defer LocalResources.Unlock()
-
-		fp := GetContainerPool(fun)
-		cont.RequestsCount = 1
-		fp.busy = append(fp.busy, cont) // We immediately mark it as busy
-		logContainerCreated(cont, fun, false)
 		okCallback(cont)
 	}()
 }
@@ -326,7 +321,7 @@ cleanup: // Phase 2: Cleanup
 	if cleanedMB >= requiredMemoryMB { // if we'd actually free enough memory we do it, otherwise there's no point
 		for _, item := range containerToDismiss {
 			// Keep pool membership and RAM reserved until destruction succeeds.
-			if err := destroyContainerWithLifecycle(item.cont.ID, containerPoolFunctionName(item.pool), "memory_pressure"); err != nil {
+			if err := destroyContainerWithLifecycle(item.cont, containerPoolFunctionName(item.pool), worker.MemoryPressure, item.memory); err != nil {
 				return false, err
 			}
 			item.pool.removeContainerFromIdle(item.cont)
@@ -362,7 +357,7 @@ func DeleteExpiredContainer() {
 			if now > warm.ExpirationTime {
 				memory, err := container.GetMemoryMB(warm.ID)
 				if err == nil && memory > 0 {
-					err = destroyContainerWithLifecycle(warm.ID, containerPoolFunctionName(pool), "expired")
+					err = destroyContainerWithLifecycle(warm, containerPoolFunctionName(pool), worker.Expired, memory)
 					if err == nil {
 						LocalResources.warmPoolUsedMem -= memory
 						continue
@@ -398,7 +393,7 @@ func ShutdownWarmContainersFor(f *function.Function) {
 		return
 	}
 
-	containersToDelete := make([]container.ContainerID, 0, len(fp.idle)) // we already know how long it'll need to be, so no need for reallocation
+	containersToDelete := make([]*container.Container, 0, len(fp.idle)) // we already know how long it'll need to be, so no need for reallocation
 
 	// Iterate over the idle slice directly
 	for i, warmed := range fp.idle {
@@ -406,17 +401,18 @@ func ShutdownWarmContainersFor(f *function.Function) {
 
 		memory, _ := container.GetMemoryMB(warmed.ID)
 		LocalResources.warmPoolUsedMem -= memory
-		containersToDelete = append(containersToDelete, warmed.ID)
+		containersToDelete = append(containersToDelete, warmed)
 		fp.idle[i] = nil
 	}
 
 	// clear the slice
 	fp.idle = fp.idle[:0]
 
-	go func(contIDs []container.ContainerID) {
-		for _, contID := range contIDs {
+	go func(containers []*container.Container) {
+		for _, cont := range containers {
+			contID := cont.ID
 			// No need to update available resources here
-			if err := destroyContainerWithLifecycle(contID, f.Name, "function_shutdown"); err != nil {
+			if err := destroyContainerWithLifecycle(cont, f.Name, worker.FunctionShutdown, 0); err != nil {
 				logging.L().Warn("error deleting container", "container_id", contID, "err", err)
 			} else {
 				logging.L().Debug("deleted container", "container_id", contID)
@@ -435,7 +431,7 @@ func ShutdownAllContainers() {
 		for i, warmed := range pool.idle {
 			logging.L().Debug("removing warm container", "container_id", warmed.ID)
 
-			err := destroyContainerWithLifecycle(warmed.ID, containerPoolFunctionName(pool), "node_shutdown")
+			err := destroyContainerWithLifecycle(warmed, containerPoolFunctionName(pool), worker.NodeShutdown, 0)
 			if err != nil {
 				logging.L().Warn("error destroying warm container", "container_id", warmed.ID, "err", err)
 			}
@@ -450,7 +446,7 @@ func ShutdownAllContainers() {
 		for i, busyCont := range pool.busy {
 			logging.L().Debug("removing busy container", "container_id", busyCont.ID)
 
-			err := destroyContainerWithLifecycle(busyCont.ID, containerPoolFunctionName(pool), "node_shutdown")
+			err := destroyContainerWithLifecycle(busyCont, containerPoolFunctionName(pool), worker.NodeShutdown, 0)
 			if err != nil {
 				logging.L().Warn("failed to destroy busy container", "container_id", busyCont.ID, "err", err)
 				continue
@@ -470,6 +466,7 @@ func ShutdownAllContainers() {
 }
 
 func PrewarmInstances(f *function.Function, count int64, forcePull bool) (int64, error) {
+	worker.Default.RecordPrewarm(f.Name, count)
 	var spawned int64 = 0
 	for spawned < count {
 		if !AcquireResourcesForNewContainer(f, true) {

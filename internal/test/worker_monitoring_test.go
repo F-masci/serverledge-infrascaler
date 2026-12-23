@@ -50,6 +50,15 @@ func TestWorkerMonitoring(t *testing.T) {
 	if a.DropReasons["unsupported_architecture"]-b.DropReasons["unsupported_architecture"] != 2 || a.WindowSize <= 0 || a.Local == nil || a.Forwarded == nil {
 		t.Fatalf("unexpected worker monitoring data: %+v", a)
 	}
+	found := false
+	for _, f := range a.Functions {
+		if f.Function == "monitor-test" {
+			found = f.Generation > 0 && f.Workload.Submissions >= 2 && f.Workload.Drops >= 2
+		}
+	}
+	if !found || a.LifecycleWindowSize != max(1, a.WindowSize/4) {
+		t.Fatal("missing function generation, workload or lifecycle window")
+	}
 	if a.Drops-b.Drops != 2 || a.SyncSubmissions-b.SyncSubmissions != 1 || a.AsyncSubmissions-b.AsyncSubmissions != 1 || a.HTTPReceived != b.HTTPReceived || a.InvocationsFail != b.InvocationsFail {
 		t.Fatalf("before %+v after %+v", b, a)
 	}

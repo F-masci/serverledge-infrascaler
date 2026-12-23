@@ -9,7 +9,7 @@ import (
 // Store collects process-wide events. Create an isolated instance with NewStore.
 type Store struct {
 	history                                     invocationHistory
-	timing                                      timingStore
+	registry                                    functionRegistry
 	series                                      *series
 	details                                     atomic.Bool
 	httpReceived, httpAdmitted, drainRejections atomic.Int64
@@ -37,8 +37,14 @@ func NewStoreWithWindows(size, maxFunctions int) *Store {
 	if size <= 0 || maxFunctions <= 0 {
 		panic("timing window size and function limit must be positive")
 	}
-	return &Store{series: newSeries(), timing: timingStore{
-		size: size, limit: maxFunctions, functions: make(map[string]*functionWindows),
+	// Four compact local windows save 28 bytes per configured slot.
+	// Lifecycle samples use 56 bytes every four slots, including a separate
+	// global window that survives function eviction.
+	return &Store{series: newSeries(), registry: functionRegistry{
+		size:      size,
+		limit:     maxFunctions,
+		lifeSize:  max(1, size/4),
+		functions: make(map[string]*functionEntry),
 	}}
 }
 
@@ -53,7 +59,10 @@ func (s *Store) RecordHTTPAdmission(admitted bool) {
 }
 
 // RecordSubmission counts scheduler entries, including internal workflow tasks.
-func (s *Store) RecordSubmission(async bool) {
+func (s *Store) RecordSubmission(function string, async bool) {
+	s.registry.mu.Lock()
+	s.registry.touch(function).workload.Submissions++
+	s.registry.mu.Unlock()
 	if async {
 		s.asyncSubmissions.Add(1)
 	} else {

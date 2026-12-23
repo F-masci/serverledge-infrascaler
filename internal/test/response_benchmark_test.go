@@ -24,7 +24,18 @@ func BenchmarkTimingWindow(b *testing.B) {
 			store.RecordExecution(e)
 		}
 		for b.Loop() {
-			store.LocalTimings()
+			store.RegistrySnapshot()
 		}
 	})
+}
+
+func BenchmarkWorkerLifecycle(b *testing.B) {
+	s := worker.NewStore()
+	now := time.Now()
+	for b.Loop() {
+		l := s.RecordCreation("resize", true, now, now, true)
+		s.RecordReuse("resize", &l, now)
+		l.Idle(now)
+		s.RecordRemoval("resize", l, worker.MemoryPressure, now, 128, true)
+	}
 }
