@@ -29,16 +29,15 @@ func (c *Controller) canScaleOutLocked() bool {
 
 // startScaleOutBatchLocked starts up to requested scale-out operations (resume from STANDBY or cold provision)
 // under a single command receipt, applying cooldown only once for the batch.
-func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand, requested int, now time.Time, updateCooldown bool) *infrascalerv1.ScalingResult {
+func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand, requested int, now time.Time, isWake bool) *infrascalerv1.ScalingResult {
 	nodeNames := make([]string, 0, requested)
 	launchers := make([]func(), 0, requested)
-	isWake := !updateCooldown
 
 	for i := 0; i < requested; i++ {
 		if !c.canScaleOutLocked() {
 			break
 		}
-		nodeName, launch, ok := c.prepareScaleOutNodeLocked(cmd, now, updateCooldown && i == 0, isWake)
+		nodeName, launch, ok := c.prepareScaleOutNodeLocked(cmd, now, i == 0, isWake)
 		if !ok {
 			break
 		}
@@ -47,14 +46,9 @@ func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand,
 	}
 	if len(nodeNames) == 0 {
 		c.logger.Debug("scale-out rejected", "cmd_id", cmd.CommandId, "reason", "no flavor fits remaining quota")
-		return c.storeRejectedLocked(cmd, "no flavor fits remaining quota")
+		return c.storeRejectedLocked(cmd, "no flavor fits remaining quota", isWake)
 	}
 
-	c.metrics.scaleOutAccepted++
-	if c.metrics.lastAction != "WAKE" || !c.metrics.lastActionAt.Equal(now) {
-		c.metrics.lastAction = "SCALE_OUT"
-		c.metrics.lastActionAt = now
-	}
 	c.logger.Info("scale-out accepted",
 		"cmd_id", cmd.CommandId,
 		"requested", requested,
@@ -62,7 +56,7 @@ func (c *Controller) startScaleOutBatchLocked(cmd *infrascalerv1.ScalingCommand,
 		"nodes", strings.Join(nodeNames, ","),
 	)
 
-	res := c.registerCommandLocked(cmd, nodeNames)
+	res := c.registerCommandLocked(cmd, nodeNames, now, isWake)
 	for _, launch := range launchers {
 		c.wg.Add(1)
 		go launch()
@@ -95,6 +89,8 @@ func (c *Controller) prepareResumeNodeLocked(cmd *infrascalerv1.ScalingCommand, 
 		candidate.standbyTimer.Stop()
 		candidate.standbyTimer = nil
 	}
+	c.metrics.Record("standby", now.Sub(candidate.StandbyStartedAt))
+	c.metrics.Select(c.flavorKey(candidate.Flavor.Name))
 	candidate.State = NodeStateProvisioning
 	candidate.ProvisionStartedAt = now
 	if updateCooldown {
@@ -110,6 +106,7 @@ func (c *Controller) prepareResumeNodeLocked(cmd *infrascalerv1.ScalingCommand, 
 // prepareProvisionNodeLocked reserves quota for a new node of f in PROVISIONING state and returns its async boot runner.
 func (c *Controller) prepareProvisionNodeLocked(cmd *infrascalerv1.ScalingCommand, f flavor.NodeFlavor, now time.Time, updateCooldown bool) (string, func()) {
 	nodeName := c.nextNodeNameLocked()
+	c.metrics.Select(c.flavorKey(f.Name))
 	c.nodes[nodeName] = &managedNode{
 		Ref:                provider.NodeRef{NodeName: nodeName},
 		Flavor:             f,
@@ -158,6 +155,7 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	}
 
 	c.logger.Debug("provisioning node via provider", "cmd_id", cmd.CommandId, "node", nodeName, "flavor", f.Name)
+	providerStart := time.Now()
 	ref, err := c.provider.ProvisionNode(bootCtx, spec)
 	if err != nil {
 		c.logger.Error("scale-out provision failed", "cmd_id", cmd.CommandId, "node", nodeName, "err", err)
@@ -168,6 +166,7 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 		ref.NodeName = nodeName
 	}
 
+	c.recordStage("provision", providerStart, nil)
 	// Store the provider ID as soon as provisioning succeeds so cleanup can terminate it if boot times out.
 	c.mu.Lock()
 	if n, ok := c.nodes[nodeName]; ok {
@@ -185,6 +184,7 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 		"boot_timeout", c.cfg.BootTimeout,
 	)
 
+	registrationStart := time.Now()
 	apiURL, err := c.waitForNodeRegistration(bootCtx, nodeName)
 	if err != nil {
 		c.logger.Error("scale-out boot timeout/error", "cmd_id", cmd.CommandId, "node", nodeName, "elapsed", time.Since(startedAt), "err", err)
@@ -195,10 +195,8 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 		return
 	}
 
+	c.recordStage("registration", registrationStart, nil)
 	c.promoteNodeReady(cmd.CommandId, nodeName, apiURL)
-	c.mu.Lock()
-	c.metrics.scaleOutCompleted++
-	c.mu.Unlock()
 	c.logger.Info("scale-out completed",
 		"cmd_id", cmd.CommandId,
 		"node", nodeName,
@@ -234,6 +232,7 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 		}
 	}
 
+	registrationStart := time.Now()
 	apiURL, err := c.waitForNodeRegistration(bootCtx, ref.NodeName)
 	if err != nil {
 		c.logger.Error("standby resume registration timeout/error", "cmd_id", cmd.CommandId, "node", ref.NodeName, "elapsed", time.Since(startedAt), "err", err)
@@ -244,11 +243,8 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 		return
 	}
 
+	c.recordStage("registration", registrationStart, nil)
 	c.promoteNodeReady(cmd.CommandId, ref.NodeName, apiURL)
-	c.mu.Lock()
-	c.metrics.scaleOutCompleted++
-	c.metrics.standbyResumes++
-	c.mu.Unlock()
 	c.logger.Info("standby resume completed",
 		"cmd_id", cmd.CommandId,
 		"node", ref.NodeName,
@@ -291,6 +287,8 @@ func (c *Controller) promoteNodeReady(commandID, nodeName, apiURL string) {
 	c.mu.Lock()
 	c.advanceMetersLocked(now)
 	if n, ok := c.nodes[nodeName]; ok {
+		c.metrics.ScaleOut(c.flavorKey(n.Flavor.Name), now.Sub(n.ProvisionStartedAt), !n.StandbyStartedAt.IsZero(), true)
+		n.StandbyStartedAt = time.Time{}
 		n.State = NodeStateReady
 		n.ReadyAt = now
 		if apiURL != "" {
@@ -331,7 +329,10 @@ func (c *Controller) waitForNodeRegistration(ctx context.Context, nodeName strin
 func (c *Controller) removeNodeAndMarkFailed(commandID, nodeName, reason string) {
 	now := time.Now()
 	c.mu.Lock()
-	c.metrics.scaleOutFailed++
+	if n := c.nodes[nodeName]; n != nil {
+		c.metrics.ScaleOut(c.flavorKey(n.Flavor.Name), 0, false, false)
+	}
+	c.metrics.Failure(failureCategory(reason))
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(nodeName)
 	delete(c.nodes, nodeName)

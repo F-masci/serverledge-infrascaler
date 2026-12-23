@@ -19,4 +19,5 @@ type NodeRegistration struct {
 	IsLoadBalancer    bool
 	IsInfraController bool
 	HoldTimeoutS      float64
+	MonitoringPort    int
 }

@@ -2,18 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
+
 	"syscall"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/api/monitoring"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
@@ -29,38 +32,38 @@ import (
 // synchronizes initial ring membership from etcd, and serves InfraControllerService over gRPC.
 func main() {
 	var (
-		configFile    string
-		listenAddr    string
-		area          string
-		ringID        string
-		arch          string
-		lbURL         string
-		etcdAddr      string
-		minNodes      int
-		maxNodes      int
-		bootTimeout   time.Duration
-		drainTimeout  time.Duration
-		cooldown      time.Duration
-		holdTimeout   time.Duration
-		nodeMemMB     int64
-		nodeCPUs      float64
-		flavorsFile   string
-		flavorsSpec   string
-		flavorSelName string
-		flavorTargetU float64
-		flavorSafeU   float64
-		idleWatts     float64
-		busyWatts         float64
-		bootWatts         float64
-		drainWatts        float64
-		standbyWatts      float64
-		powerMeterKind    string
-		raplPath          string
-		powerHTTPPath     string
-		powerPromURL      string
-		powerPromQuery    string
-		allocCostHr       float64
-		standbyAllocCost  float64
+		configFile       string
+		listenAddr       string
+		area             string
+		ringID           string
+		arch             string
+		lbURL            string
+		etcdAddr         string
+		minNodes         int
+		maxNodes         int
+		bootTimeout      time.Duration
+		drainTimeout     time.Duration
+		cooldown         time.Duration
+		holdTimeout      time.Duration
+		nodeMemMB        int64
+		nodeCPUs         float64
+		flavorsFile      string
+		flavorsSpec      string
+		flavorSelName    string
+		flavorTargetU    float64
+		flavorSafeU      float64
+		idleWatts        float64
+		busyWatts        float64
+		bootWatts        float64
+		drainWatts       float64
+		standbyWatts     float64
+		powerMeterKind   string
+		raplPath         string
+		powerHTTPPath    string
+		powerPromURL     string
+		powerPromQuery   string
+		allocCostHr      float64
+		standbyAllocCost float64
 		standbyEnabled   bool
 		maxStandbyNodes  int
 		standbyTimeout   time.Duration
@@ -109,6 +112,8 @@ func main() {
 	logging.RegisterFlags(flag.CommandLine, &logCfg)
 	uiCfg := ui.DefaultConfig()
 	ui.RegisterFlags(flag.CommandLine, &uiCfg)
+	monitorAddr := flag.String("monitoring-listen", ":0", "HTTP monitoring host:port (defaults to gRPC host and automatic port, empty disables)")
+	historyLimit := flag.Int("command-history-limit", 0, "terminal command receipts retained for idempotency (0 = unlimited)")
 	flag.Parse()
 
 	var logBuf *ui.LogBuffer
@@ -172,8 +177,33 @@ func main() {
 	// Register this Infra Controller in etcd under registry/<area>/__ic/<ring_id>/<key>
 	// just like the Load Balancer registers under __lb.
 	node.LocalNode = node.NewNodeID(node.NodeID{Area: area, MachineTag: ringID, Arch: arch})
-	grpcPort := parseListenPort(listenAddr)
-	if err := registration.RegisterInfraController(grpcPort, holdTimeout.Seconds()); err != nil {
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		fatal("failed to listen", "addr", listenAddr, "err", err)
+	}
+
+	defer listener.Close()
+	var monitor net.Listener
+	var monitorPort int
+	if *monitorAddr != "" {
+		addr := *monitorAddr
+		if addr == ":0" {
+			host, _, err := net.SplitHostPort(listenAddr)
+			if err != nil {
+				fatal("invalid gRPC listen address", "err", err)
+			}
+			addr = net.JoinHostPort(host, "0")
+		}
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			fatal("failed to listen for monitoring", "addr", addr, "err", err)
+		}
+		monitor = listener
+		defer monitor.Close()
+		monitorPort = monitor.Addr().(*net.TCPAddr).Port
+	}
+	grpcPort := listener.Addr().(*net.TCPAddr).Port
+	if err := registration.RegisterInfraController(grpcPort, holdTimeout.Seconds(), monitorPort); err != nil {
 		fatal("failed to register in etcd", "etcd", etcdAddr, "err", err)
 	}
 	defer func() { _ = registration.Deregister() }()
@@ -230,23 +260,26 @@ func main() {
 	}
 
 	cfg := infracontroller.Config{
-		Area:               area,
-		RingID:             ringID,
-		Arch:               arch,
-		MinNodes:           minNodes,
-		MaxNodes:           maxNodes,
-		StandbyEnabled:     standbyEnabled,
-		MaxStandbyNodes:    maxStandbyNodes,
-		StandbyTimeout:     standbyTimeout,
-		BootTimeout:        bootTimeout,
-		DrainTimeout:       drainTimeout,
-		Cooldown:           cooldown,
-		LBBaseURL:          lbURL,
-		EtcdAddress:        etcdAddr,
-		NodeMemoryMB:       nodeMemMB,
-		NodeCPUs:           nodeCPUs,
-		Flavors:            flavors,
-		FlavorSelectorName: flavorSelName,
+		CommandHistoryLimit: *historyLimit,
+		PowerMeterKind:      powerMeterKind,
+		CostMeterKind:       "hourly",
+		Area:                area,
+		RingID:              ringID,
+		Arch:                arch,
+		MinNodes:            minNodes,
+		MaxNodes:            maxNodes,
+		StandbyEnabled:      standbyEnabled,
+		MaxStandbyNodes:     maxStandbyNodes,
+		StandbyTimeout:      standbyTimeout,
+		BootTimeout:         bootTimeout,
+		DrainTimeout:        drainTimeout,
+		Cooldown:            cooldown,
+		LBBaseURL:           lbURL,
+		EtcdAddress:         etcdAddr,
+		NodeMemoryMB:        nodeMemMB,
+		NodeCPUs:            nodeCPUs,
+		Flavors:             flavors,
+		FlavorSelectorName:  flavorSelName,
 		FlavorSelectorConfig: flavor.SelectorConfig{
 			TargetUtil: flavorTargetU,
 			SafeUtil:   flavorSafeU,
@@ -269,10 +302,26 @@ func main() {
 	}
 	syncCancel()
 	controller.StartEtcdWatch()
-
-	listener, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		fatal("failed to listen", "addr", listenAddr, "err", err)
+	if monitor != nil {
+		server := &http.Server{
+			Handler:           monitoring.Handler(controller, node.LocalNode.Key),
+			ReadHeaderTimeout: 5 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		logger.Info("serving monitoring", "addr", monitor.Addr().String())
+		go func() {
+			if err := server.Serve(monitor); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("monitoring server failed", "err", err)
+			}
+		}()
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := server.Shutdown(ctx); err != nil {
+				logger.Warn("monitoring shutdown failed", "err", err)
+			}
+		}()
 	}
 
 	grpcServer := grpc.NewServer(
@@ -314,17 +363,4 @@ func main() {
 		fatal("gRPC server error", "err", err)
 	}
 	logger.Info("shutdown complete")
-}
-
-// parseListenPort extracts the TCP port number from a host:port listen address.
-func parseListenPort(listenAddr string) int {
-	_, portStr, err := net.SplitHostPort(listenAddr)
-	if err != nil {
-		return 50051
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 {
-		return 50051
-	}
-	return port
 }

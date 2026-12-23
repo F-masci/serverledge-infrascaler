@@ -18,7 +18,9 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller"
+	icapi "github.com/serverledge-faas/serverledge/internal/infracontroller/api/monitoring"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/cost"
+	"github.com/serverledge-faas/serverledge/internal/infracontroller/flavor"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/power"
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/lb/wake"
@@ -26,6 +28,7 @@ import (
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
+	"github.com/serverledge-faas/serverledge/internal/ui"
 
 	"github.com/serverledge-faas/serverledge/utils"
 	"google.golang.org/grpc"
@@ -156,13 +159,14 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	}
 
 	ctrl, err := infracontroller.NewController(infracontroller.Config{
-		Area:              area,
-		RingID:            "arm64",
-		Arch:              "arm64",
-		MinNodes:          1,
-		MaxNodes:          2,
-		BootTimeout:       2 * time.Second,
-		DrainPollInterval: 15 * time.Millisecond,
+		Area:                area,
+		RingID:              "arm64",
+		Arch:                "arm64",
+		MinNodes:            1,
+		MaxNodes:            2,
+		CommandHistoryLimit: 2,
+		BootTimeout:         2 * time.Second,
+		DrainPollInterval:   15 * time.Millisecond,
 	}, prov)
 	if err != nil {
 		t.Fatalf("NewController failed: %v", err)
@@ -222,6 +226,22 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	if obsMid.ReadyNodes != 1 || obsMid.ProvisioningNodes != 1 || obsMid.RemainingQuota != 0 || obsMid.CanScaleOut {
 		t.Fatalf("unexpected mid-boot observation: ready=%d prov=%d quota=%d canOut=%v",
 			obsMid.ReadyNodes, obsMid.ProvisioningNodes, obsMid.RemainingQuota, obsMid.CanScaleOut)
+	}
+
+	// Terminal receipt eviction must preserve the running scale-out.
+	for i := 0; i < 6; i++ {
+		if _, err := ctrl.ExecuteCommand(context.Background(), &infrascalerv1.ScalingCommand{CommandId: fmt.Sprintf("hold-%d", i), Action: infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := ctrl.GetCommandStatus("hold-0"); ok {
+		t.Fatal("old HOLD still retained")
+	}
+	if _, ok := ctrl.GetCommandStatus(cmd1.CommandId); !ok {
+		t.Fatal("active receipt evicted")
+	}
+	if s := ctrl.Stats(); s.Receipts != 3 || len(s.Active) != 1 || len(s.Recent) != 5 || s.Recent[0].ID != "hold-5" || s.Duplicates != 1 {
+		t.Fatalf("unexpected receipts %d, active %d, recent %+v", s.Receipts, len(s.Active), s.Recent)
 	}
 
 	// Allow the new node to register in etcd and verify cmd1 reaches COMPLETED.
@@ -1137,6 +1157,7 @@ func TestInfraControllerWakeRingRPC(t *testing.T) {
 		t.Fatalf("expected ReadyNodes=1 after WakeRing, got ready=%d err=%v", obs.GetReadyNodes(), err)
 	}
 
+	waitForInfraCommandOutcome(t, client, wakeRes.Command.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 2*time.Second)
 	// 3. Subsequent WakeRing when ring already has ready nodes must be a no-op (COMPLETED, no extra provision).
 	noopRes, err := client.WakeRing(context.Background(), &infrascalerv1.WakeRingRequest{RingId: "amd64"})
 	if err != nil {
@@ -1144,6 +1165,9 @@ func TestInfraControllerWakeRingRPC(t *testing.T) {
 	}
 	if noopRes.Outcome != infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED {
 		t.Fatalf("expected COMPLETED no-op when ring already has ready nodes, got %v", noopRes.Outcome)
+	}
+	if s := ctrl.Stats(); s.WakeRequests != 3 || s.WakeRejected != 1 || s.WakeNoop != 1 || s.WakeProvisioned != 1 || s.Recent[0].Origin != "wake" {
+		t.Fatalf("unexpected wake counters %+v", s.Counters)
 	}
 	if got := provisioned.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 provisioned node, got %d", got)
@@ -1281,5 +1305,105 @@ func TestInfraControllerMultiNodeCountWithCooldownAndStandby(t *testing.T) {
 	}
 	if obsOut.ReadyNodes != 3 || provCount.Load() != 3 {
 		t.Fatalf("expected 3 ready/provisioned nodes, got ready=%d provisioned=%d", obsOut.ReadyNodes, provCount.Load())
+	}
+}
+
+func TestInfraControllerMonitoring(t *testing.T) {
+	var calls atomic.Int32
+	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); http.Error(w, "unavailable", 503) }))
+	defer lb.Close()
+	ctrl, err := infracontroller.NewController(infracontroller.Config{Area: fmt.Sprintf("IC-MON-%d", time.Now().UnixNano()), RingID: "amd64", MaxNodes: 3, LBBaseURL: lb.URL}, &fakeNodeProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	h := icapi.Handler(ctrl, "test-ic")
+	read := func() map[string]any {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, icapi.Path, nil))
+		var body struct{ Stats map[string]any }
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatal(w.Body.String())
+		}
+		return body.Stats["observation"].(map[string]any)
+	}
+	if read()["last_observed_at"] != nil {
+		t.Fatal("unexpected observation")
+	}
+	if _, err := ctrl.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{ResetInterval: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		o := read()
+		source := o["lb"].(map[string]any)
+		if o["total"] != float64(1) || source["available"] != false || source["traffic"] != nil || calls.Load() != 1 {
+			t.Fatalf("unexpected observation %+v", o)
+		}
+	}
+}
+
+func BenchmarkInfraControllerMonitoring(b *testing.B) {
+	ctrl, err := infracontroller.NewController(infracontroller.Config{Area: "bench", RingID: "amd64", MaxNodes: 8, CommandHistoryLimit: 5}, &fakeNodeProvider{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ctrl.Close()
+	for i := 0; i < 5; i++ {
+		_, err := ctrl.ExecuteCommand(context.Background(), &infrascalerv1.ScalingCommand{CommandId: fmt.Sprint(i), Action: infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_HOLD})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	h := icapi.Handler(ctrl, "bench")
+	req := httptest.NewRequest(http.MethodGet, icapi.Path, nil)
+	b.Run("Stats", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			ctrl.Stats()
+		}
+	})
+	b.Run("HTTP", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		}
+	})
+}
+
+func TestInfraControllerPartialBatchMonitoring(t *testing.T) {
+	var attempts atomic.Int32
+	fp := &fakeNodeProvider{onProvision: func(spec provider.ProvisionSpec) (provider.NodeRef, error) {
+		if attempts.Add(1) == 1 {
+			return provider.NodeRef{}, errors.New("unavailable")
+		}
+		publishTestPeer(t, spec.Area, spec.NodeName, spec.RingID, spec.Arch, "127.0.0.1:19451", 0)
+		return provider.NodeRef{NodeName: spec.NodeName}, nil
+	}}
+	ctrl, err := infracontroller.NewController(infracontroller.Config{
+		Area: fmt.Sprintf("IC-PARTIAL-%d", time.Now().UnixNano()), RingID: "amd64", MaxNodes: 4,
+		Flavors: []flavor.NodeFlavor{{Name: "large", CPUs: 4, MemoryMB: 2048, Weight: 2}},
+	}, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	client := startTestInfraGRPCServer(t, ctrl)
+	cmd := &infrascalerv1.ScalingCommand{CommandId: "partial", Action: infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_OUT, Count: 2}
+	if _, err := client.ExecuteScalingCommand(context.Background(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	waitForInfraCommandOutcome(t, client, cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 3*time.Second)
+	s := ctrl.Stats()
+	if s.Partial != 1 || s.Completed != 0 || s.ScaleOutCompleted != 1 || s.ScaleOutFailed != 1 || s.Recent[0].Result != "partial" || s.Failures["provision"] != 1 {
+		t.Fatalf("unexpected batch %+v", s)
+	}
+	if s.ReadyNodes != 2 || s.Pool.Counts[infracontroller.NodeStateReady] != 1 || s.Flavors["large"].Selected != 2 || s.Flavors["large"].Boot.Count != 1 {
+		t.Fatalf("unexpected pool %+v", s.Pool)
+	}
+	w := s.Timings["scale_out"]
+	if len(w.Values()) != 1 {
+		t.Fatal("missing successful timing")
+	}
+	dashboard := ctrl.NewDashboard(infracontroller.DashboardMeta{}, ui.Config{}, nil, false)
+	if !strings.Contains(dashboard.RenderFrame(140, 60), "partial") {
+		t.Fatal("missing recent command in dashboard")
 	}
 }

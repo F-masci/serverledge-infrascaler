@@ -12,6 +12,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/infracontroller/provider"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
+	icstats "github.com/serverledge-faas/serverledge/internal/stats/infracontroller"
 	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
 
@@ -30,7 +31,8 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	// Refresh known node endpoints from discovery without holding the controller mutex during I/O.
-	if err := c.SyncNodes(ctx); err != nil {
+	discoveryErr := c.SyncNodes(ctx)
+	if err := discoveryErr; err != nil {
 		c.logger.Warn("discovery sync failed during observe", "err", err)
 	}
 
@@ -47,15 +49,18 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		cpuUtil  float64
 		memUtil  float64
 		inFlight int64
-		valid    bool
+		at       time.Time
 	}
 	samples := make([]nodeSample, 0, len(readyTargets))
+	failed := []string{}
 	for _, ref := range readyTargets {
 		if ref.APIURL == "" {
+			failed = append(failed, ref.NodeName)
 			continue
 		}
 		info, err := peer.FetchWorkerStatus(ctx, c.httpClient, ref.APIURL)
 		if err != nil {
+			failed = append(failed, ref.NodeName)
 			c.logger.Warn("failed to poll node /status", "node", ref.NodeName, "api_url", ref.APIURL, "err", err)
 			continue
 		}
@@ -78,17 +83,19 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 			cpuUtil:  cpuUtil,
 			memUtil:  memUtil,
 			inFlight: info.InFlightRequests,
-			valid:    true,
+			at:       time.Now(),
 		})
 	}
 
 	// Fetch per-ring traffic telemetry from the Load Balancer (if configured).
+	lbOK := false
 	var lbSnap lbtelemetry.RingTelemetrySnapshot
 	if c.cfg.LBBaseURL != "" {
 		fetched, err := c.fetchLBTelemetry(ctx, resetInterval)
 		if err != nil {
 			c.logger.Warn("failed to fetch LB telemetry", "lb_url", c.cfg.LBBaseURL, "err", err)
 		} else {
+			lbOK = true
 			lbSnap = fetched
 		}
 	}
@@ -103,10 +110,12 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 
 	// Apply freshly polled per-node metrics and store latest LB telemetry for FlavorSelector.
 	c.lastTelemetry = lbSnap
-	for _, s := range samples {
-		if !s.valid {
-			continue
+	for _, id := range failed {
+		if n := c.nodes[id]; n != nil {
+			n.PollFailures++
 		}
+	}
+	for _, s := range samples {
 		if n, ok := c.nodes[s.name]; ok {
 			if s.totalCPU > 0 {
 				n.TotalCPUs = s.totalCPU
@@ -118,6 +127,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 			}
 			n.LastCPUUtil = s.cpuUtil
 			n.LastMemUtil = s.memUtil
+			n.LastSample = s.at
 			n.LastInFlight = s.inFlight
 		}
 	}
@@ -139,6 +149,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		c.logger.Warn("failed to read interval energy from PowerTracker", "err", err)
 		energyKWh = 0
 	}
+	energyOK := err == nil
 	allocCost, err := c.costTracker.IntervalCost(ctx, now, costSamples, resetInterval)
 	if err != nil {
 		c.logger.Warn("failed to read interval cost from CostTracker", "err", err)
@@ -146,9 +157,23 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	c.mu.Lock()
-	c.metrics.observeCount++
-	c.metrics.lastEnergyKWh = energyKWh
-	c.metrics.lastAllocCost = allocCost
+	c.metrics.Observe(icstats.Observation{
+		At:           now,
+		Duration:     time.Since(startedAt),
+		Reset:        resetInterval,
+		DiscoveryOK:  discoveryErr == nil,
+		LBAvailable:  lbOK,
+		EnergyOK:     energyOK,
+		CostOK:       err == nil,
+		Expected:     len(readyTargets),
+		Sampled:      len(samples),
+		Traffic:      lbSnap,
+		EnergyKWh:    energyKWh,
+		Cost:         allocCost,
+		StateVersion: stateVersion,
+		CPU:          avgCPU,
+		Memory:       avgMem,
+	})
 	c.mu.Unlock()
 
 	c.logger.Debug("observe ring completed",

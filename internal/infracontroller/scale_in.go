@@ -17,7 +17,13 @@ import (
 
 // canScaleInLocked reports whether at least one READY node can be removed without dropping below MinNodes.
 func (c *Controller) canScaleInLocked() bool {
-	return len(c.eligibleScaleInSnapshotsLocked()) > 0
+	ready, _, _, _ := c.countsLocked()
+	for _, n := range c.nodes {
+		if n.State == NodeStateReady && ready-n.Flavor.Weight >= c.cfg.MinNodes {
+			return true
+		}
+	}
+	return false
 }
 
 // shouldSuspendOnScaleInLocked decides whether a drained node should be suspended into STANDBY
@@ -57,12 +63,9 @@ func (c *Controller) startScaleInBatchLocked(cmd *infrascalerv1.ScalingCommand, 
 	}
 	if len(nodeNames) == 0 {
 		c.logger.Debug("scale-in rejected", "cmd_id", cmd.CommandId, "reason", "no eligible ready node for scale-in")
-		return c.storeRejectedLocked(cmd, "no eligible ready node for scale-in")
+		return c.storeRejectedLocked(cmd, "no eligible ready node for scale-in", false)
 	}
 
-	c.metrics.scaleInAccepted++
-	c.metrics.lastAction = "SCALE_IN"
-	c.metrics.lastActionAt = now
 	c.logger.Info("scale-in accepted",
 		"cmd_id", cmd.CommandId,
 		"requested", requested,
@@ -70,7 +73,7 @@ func (c *Controller) startScaleInBatchLocked(cmd *infrascalerv1.ScalingCommand, 
 		"nodes", strings.Join(nodeNames, ","),
 	)
 
-	res := c.registerCommandLocked(cmd, nodeNames)
+	res := c.registerCommandLocked(cmd, nodeNames, now, false)
 	for _, launch := range launchers {
 		c.wg.Add(1)
 		go launch()
@@ -125,7 +128,9 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 	c.drainNode(ref)
 
 	suspCtx, suspCancel := context.WithTimeout(c.bgCtx, 15*time.Second)
+	begin := time.Now()
 	err := c.standbyProvider.SuspendNode(suspCtx, ref)
+	c.recordStage("suspend", begin, err)
 	suspCancel()
 	if err != nil {
 		c.logger.Warn("suspend failed; falling back to terminate", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
@@ -137,6 +142,8 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 	c.mu.Lock()
 	c.advanceMetersLocked(now)
 	if n, ok := c.nodes[ref.NodeName]; ok {
+		c.metrics.Record("scale_in", now.Sub(n.DrainStartedAt))
+		n.LastSample = time.Time{}
 		n.State = NodeStateStandby
 		n.SuspendOnDrain = false
 		n.StandbyStartedAt = now
@@ -154,7 +161,7 @@ func (c *Controller) runSuspendNode(cmd *infrascalerv1.ScalingCommand, ref provi
 		}
 		c.stateVersion++
 	}
-	c.metrics.scaleInSuspended++
+	c.metrics.ScaleInSuspended++
 	c.mu.Unlock()
 
 	c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, "", ref.NodeName, true)
@@ -169,7 +176,9 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 		c.mu.Unlock()
 		return
 	}
+	c.metrics.Record("standby", time.Since(n.StandbyStartedAt))
 	n.standbyTimer = nil
+	n.DrainStartedAt = time.Now()
 	n.State = NodeStateDraining
 	ref := n.Ref
 	c.stateVersion++
@@ -179,7 +188,9 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 	defer c.wg.Done()
 
 	termCtx, termCancel := context.WithTimeout(c.bgCtx, 30*time.Second)
+	begin := time.Now()
 	err := c.provider.TerminateNode(termCtx, ref)
+	c.recordStage("terminate", begin, err)
 	termCancel()
 	if err != nil {
 		c.logger.Error("standby timeout terminate failed", "node", ref.NodeName, "err", err)
@@ -191,7 +202,7 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(ref.NodeName)
 	delete(c.nodes, ref.NodeName)
-	c.metrics.standbyExpired++
+	c.metrics.StandbyExpired++
 	c.stateVersion++
 	c.mu.Unlock()
 	if hadNode {
@@ -217,7 +228,8 @@ func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref
 	defer termCancel()
 	if err := c.provider.TerminateNode(termCtx, ref); err != nil {
 		c.mu.Lock()
-		c.metrics.scaleInFailed++
+		c.metrics.ScaleInFailed++
+		c.metrics.Failure("terminate")
 		c.mu.Unlock()
 		c.logger.Error("node terminate failed", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
 		c.updateCommandOutcome(cmd.CommandId, infrascalerv1.CommandOutcome_COMMAND_OUTCOME_FAILED, fmt.Sprintf("terminate failed: %v", err), ref.NodeName, true)
@@ -228,8 +240,12 @@ func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref
 	c.mu.Lock()
 	c.advanceMetersLocked(now)
 	pSample, cSample, hadNode := c.nodeSamplesLocked(ref.NodeName)
+	if n := c.nodes[ref.NodeName]; n != nil {
+		c.metrics.Record("scale_in", now.Sub(n.DrainStartedAt))
+	}
+	c.metrics.Record("terminate", now.Sub(startedAt))
 	delete(c.nodes, ref.NodeName)
-	c.metrics.scaleInTerminated++
+	c.metrics.ScaleInTerminated++
 	c.stateVersion++
 	c.mu.Unlock()
 	if hadNode {
@@ -251,7 +267,9 @@ func (c *Controller) drainNode(ref provider.NodeRef) {
 	c.logger.Debug("draining node", "node", ref.NodeName, "api_url", ref.APIURL, "timeout", c.cfg.DrainTimeout)
 	drainCtx, drainCancel := context.WithTimeout(c.bgCtx, c.cfg.DrainTimeout)
 	defer drainCancel()
-	if err := c.triggerAndAwaitDrain(drainCtx, ref.APIURL); err != nil {
+	err := c.triggerAndAwaitDrain(drainCtx, ref.APIURL)
+	c.recordStage("drain", startedAt, err)
+	if err != nil {
 		c.logger.Warn("drain completed with warning", "node", ref.NodeName, "elapsed", time.Since(startedAt), "err", err)
 		return
 	}

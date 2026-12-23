@@ -192,6 +192,12 @@ func TestParseEtcdRegisteredNodeWeightAndFlavor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, legacy.Weight)
 	require.Equal(t, "", legacy.Flavor)
+	require.Zero(t, legacy.MonitoringPort)
+	ic, err := registration.ParseNodeRegistrationPayload("ROME", "ic", []byte("127.0.0.1;50051;0;amd64;amd64;3.5;monitoring=32123"))
+	require.NoError(t, err)
+	require.Equal(t, 32123, ic.MonitoringPort)
+	require.Equal(t, 3.5, ic.HoldTimeoutS)
+	require.Equal(t, 50051, ic.APIPort)
 
 	// Worker payload with both weight and flavor.
 	flavored, err := registration.ParseNodeRegistrationPayload("ROME", "n2", []byte("127.0.0.1;1324;9877;amd64;amd64;w=2;f=mem-opt"))
@@ -207,7 +213,7 @@ func TestParseEtcdRegisteredNodeWeightAndFlavor(t *testing.T) {
 	require.Equal(t, "small", unitFlavored.Flavor)
 
 	// InfraController payload with holdTimeoutS stays backwards-compatible.
-	ic, err := registration.ParseNodeRegistrationPayload("ROME", "ic1", []byte("127.0.0.1;50051;0;amd64;amd64;5.5"))
+	ic, err = registration.ParseNodeRegistrationPayload("ROME", "ic1", []byte("127.0.0.1;50051;0;amd64;amd64;5.5"))
 	require.NoError(t, err)
 	require.Equal(t, 5.5, ic.HoldTimeoutS)
 	require.Equal(t, 1, ic.Weight)

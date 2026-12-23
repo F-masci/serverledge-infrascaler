@@ -23,6 +23,9 @@ const (
 
 // Config holds the runtime parameters for a single per-ring Infra Controller instance.
 type Config struct {
+	// CommandHistoryLimit limits terminal receipts. Zero preserves lifetime deduplication.
+	CommandHistoryLimit           int
+	PowerMeterKind, CostMeterKind string
 	// Area is the Serverledge registry area (e.g. "ROME").
 	Area string
 	// RingID is the machine_tag identifying the homogeneous pool managed by this controller.
@@ -85,6 +88,9 @@ type Config struct {
 // Validate checks that required configuration fields are present and consistent,
 // and fills sensible defaults for optional timing and resource parameters.
 func (c *Config) Validate() error {
+	if c.CommandHistoryLimit < 0 {
+		return fmt.Errorf("command history limit cannot be negative")
+	}
 	if c.Area == "" {
 		return fmt.Errorf("area is required")
 	}

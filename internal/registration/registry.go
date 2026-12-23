@@ -2,6 +2,7 @@ package registration
 
 import (
 	"fmt"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"path"
 	"strconv"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/utils"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/net/context"
 )
 
@@ -79,6 +79,9 @@ func registerToEtcd(target registrationTarget) error {
 	if reg.HoldTimeoutS > 0 {
 		payload = fmt.Sprintf("%s;%g", payload, reg.HoldTimeoutS)
 	}
+	if reg.MonitoringPort > 0 {
+		payload = fmt.Sprintf("%s;monitoring=%d", payload, reg.MonitoringPort)
+	}
 	if reg.Weight > 1 {
 		payload = fmt.Sprintf("%s;w=%d", payload, reg.Weight)
 	}
@@ -122,11 +125,12 @@ func RegisterLoadBalancer() error {
 
 // RegisterInfraController registers this process as a per-ring Infra Controller
 // under registry/<area>/__ic/<ring_id>/<key> advertising its gRPC listen port
-// and optional per-ring scale-to-zero hold timeout (seconds).
-func RegisterInfraController(grpcPort int, holdTimeoutS float64) error {
+// and optional per-ring scale-to-zero hold timeout (seconds) and monitoring port.
+func RegisterInfraController(grpcPort int, holdTimeoutS float64, monitoringPort int) error {
 	return registerToEtcd(infraControllerRegistrationTarget{
-		grpcPort:     grpcPort,
-		holdTimeoutS: holdTimeoutS,
+		grpcPort:       grpcPort,
+		monitoringPort: monitoringPort,
+		holdTimeoutS:   holdTimeoutS,
 	})
 }
 
@@ -177,11 +181,18 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 		machineTag = split[4]
 	}
 	var holdTimeoutS float64
+	var monitoringPort int
 	weight := 1
 	var flavor string
 	for i := 5; i < len(split); i++ {
 		tok := strings.TrimSpace(split[i])
 		if tok == "" {
+			continue
+		}
+		if v, ok := strings.CutPrefix(tok, "monitoring="); ok {
+			if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
+				monitoringPort = port
+			}
 			continue
 		}
 		if strings.HasPrefix(tok, "w=") {
@@ -208,12 +219,13 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 			Arch:       arch,
 			MachineTag: machineTag,
 		},
-		IPAddress:    ipAddress,
-		APIPort:      apiPort,
-		UDPPort:      udpPort,
-		Weight:       weight,
-		Flavor:       flavor,
-		HoldTimeoutS: holdTimeoutS,
+		IPAddress:      ipAddress,
+		APIPort:        apiPort,
+		UDPPort:        udpPort,
+		Weight:         weight,
+		Flavor:         flavor,
+		HoldTimeoutS:   holdTimeoutS,
+		MonitoringPort: monitoringPort,
 	}, nil
 }
 

@@ -56,8 +56,9 @@ func (loadBalancerRegistrationTarget) etcdKey(reg *NodeRegistration) string {
 
 // infraControllerRegistrationTarget registers a per-ring Infra Controller under __ic.
 type infraControllerRegistrationTarget struct {
-	grpcPort     int
-	holdTimeoutS float64
+	grpcPort       int
+	holdTimeoutS   float64
+	monitoringPort int
 }
 
 // configure marks reg as an infra controller advertising its gRPC listen port and optional hold timeout.
@@ -66,6 +67,7 @@ func (t infraControllerRegistrationTarget) configure(reg *NodeRegistration) {
 	reg.UDPPort = 0
 	reg.IsInfraController = true
 	reg.HoldTimeoutS = t.holdTimeoutS
+	reg.MonitoringPort = t.monitoringPort
 }
 
 // etcdKey returns registry/<area>/__ic/<tag>/<key> for an infra controller.

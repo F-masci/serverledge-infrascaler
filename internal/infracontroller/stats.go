@@ -1,6 +1,13 @@
 package infracontroller
 
-import "time"
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	icstats "github.com/serverledge-faas/serverledge/internal/stats/infracontroller"
+)
 
 // ControllerStats is a point-in-time snapshot of the Infra Controller's pool state,
 // telemetry, and scaling action counters for live monitoring (e.g. TUI).
@@ -22,53 +29,92 @@ type ControllerStats struct {
 	LastEnergyKWh      float64
 	LastAllocCost      float64
 
-	ObserveCount      int64
-	HoldCount         int64
-	ScaleOutAccepted  int64
-	ScaleOutCompleted int64
-	ScaleOutFailed    int64
-	StandbyResumes    int64
-	ScaleInAccepted   int64
-	ScaleInSuspended  int64
-	ScaleInTerminated int64
-	ScaleInFailed     int64
-	StandbyExpired    int64
-	WakeCount         int64
-	RejectedCount     int64
-
-	LastAction   string
-	LastActionAt time.Time
+	icstats.Snapshot
+	Area, RingID, Arch, PowerMeter, CostMeter string
+	SampledAt                                 time.Time
+	CanScaleOut, CanScaleIn, LBConfigured     bool
+	CooldownRemaining                         time.Duration
+	ReceiptLimit, Receipts                    int
+	Active                                    []icstats.Command
+	Nodes                                     []NodeStats
+	Pool                                      PoolStats
+	ByFlavor                                  map[string]*PoolStats
 }
 
-type controllerMetrics struct {
-	observeCount      int64
-	holdCount         int64
-	scaleOutAccepted  int64
-	scaleOutCompleted int64
-	scaleOutFailed    int64
-	standbyResumes    int64
-	scaleInAccepted   int64
-	scaleInSuspended  int64
-	scaleInTerminated int64
-	scaleInFailed     int64
-	standbyExpired    int64
-	wakeCount         int64
-	rejectedCount     int64
-	lastEnergyKWh     float64
-	lastAllocCost     float64
-	lastAction        string
-	lastActionAt      time.Time
+type NodeStats struct {
+	ID, Flavor                   string
+	State                        NodeState
+	Weight                       int
+	Since, LastSample            time.Time
+	PollFailures                 uint64
+	CPUs, UsedCPU                float64
+	Memory, UsedMemory, InFlight int64
+}
+
+type PoolStats struct {
+	Counts                                       map[NodeState]int
+	Capacity                                     map[NodeState]int
+	CPUs, UsedCPU, MeasuredCPU                   float64
+	Memory, UsedMemory, MeasuredMemory, InFlight int64
+	Measured                                     int
+}
+
+func (p *PoolStats) add(n NodeStats) {
+	if p.Counts == nil {
+		p.Counts = make(map[NodeState]int)
+		p.Capacity = make(map[NodeState]int)
+	}
+	p.Counts[n.State]++
+	p.Capacity[n.State] += n.Weight
+	if n.State != NodeStateReady {
+		return
+	}
+	p.CPUs += n.CPUs
+	p.Memory += n.Memory
+	if n.LastSample.IsZero() {
+		return
+	}
+	p.Measured++
+	p.MeasuredCPU += n.CPUs
+	p.MeasuredMemory += n.Memory
+	p.UsedCPU += n.UsedCPU
+	p.UsedMemory += n.UsedMemory
+	p.InFlight += n.InFlight
+}
+
+// External registrations may advertise arbitrary flavor names. Bound retained
+// statistics to the catalog plus one group for unrecognized flavors.
+func (c *Controller) flavorKey(name string) string {
+	for _, f := range c.cfg.Flavors {
+		if name == f.Name {
+			return name
+		}
+	}
+	return "<unknown>"
+}
+
+func (c *Controller) recordStage(stage string, start time.Time, err error) {
+	elapsed := time.Since(start)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			stage += "_timeout"
+		}
+		c.metrics.Failure(stage)
+		return
+	}
+	c.metrics.Record(stage, elapsed)
 }
 
 // Stats returns a thread-safe snapshot of the controller's live pool state and action counters.
 func (c *Controller) Stats() ControllerStats {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	ready, prov, drain, standby := c.countsLocked()
 	avgCPU, avgMem := c.weightedUtilizationLocked()
 
-	return ControllerStats{
+	now := time.Now()
+	s := ControllerStats{
 		ReadyNodes:        ready,
 		ProvisioningNodes: prov,
 		DrainingNodes:     drain,
@@ -80,26 +126,74 @@ func (c *Controller) Stats() ControllerStats {
 		AvgMemUtil:        avgMem,
 		StateVersion:      c.stateVersion,
 
-		RecentArrivals:     c.lastTelemetry.RecentArrivals,
-		BacklogCount:       c.lastTelemetry.BacklogCount,
-		IntervalRejections: c.lastTelemetry.IntervalRejections,
-		LastEnergyKWh:      c.metrics.lastEnergyKWh,
-		LastAllocCost:      c.metrics.lastAllocCost,
-
-		ObserveCount:      c.metrics.observeCount,
-		HoldCount:         c.metrics.holdCount,
-		ScaleOutAccepted:  c.metrics.scaleOutAccepted,
-		ScaleOutCompleted: c.metrics.scaleOutCompleted,
-		ScaleOutFailed:    c.metrics.scaleOutFailed,
-		StandbyResumes:    c.metrics.standbyResumes,
-		ScaleInAccepted:   c.metrics.scaleInAccepted,
-		ScaleInSuspended:  c.metrics.scaleInSuspended,
-		ScaleInTerminated: c.metrics.scaleInTerminated,
-		ScaleInFailed:     c.metrics.scaleInFailed,
-		StandbyExpired:    c.metrics.standbyExpired,
-		WakeCount:         c.metrics.wakeCount,
-		RejectedCount:     c.metrics.rejectedCount,
-		LastAction:        c.metrics.lastAction,
-		LastActionAt:      c.metrics.lastActionAt,
+		Snapshot:          c.metrics.Snapshot(),
+		Area:              c.cfg.Area,
+		RingID:            c.cfg.RingID,
+		Arch:              c.cfg.Arch,
+		SampledAt:         now,
+		PowerMeter:        c.cfg.PowerMeterKind,
+		CostMeter:         c.cfg.CostMeterKind,
+		LBConfigured:      c.cfg.LBBaseURL != "",
+		CanScaleOut:       c.cooldownReadyLocked(now) && c.canScaleOutLocked(),
+		CanScaleIn:        c.cooldownReadyLocked(now) && c.canScaleInLocked(),
+		CooldownRemaining: max(0, c.cfg.Cooldown-now.Sub(c.lastTransitionAt)),
+		ReceiptLimit:      c.cfg.CommandHistoryLimit,
+		Receipts:          len(c.commands),
+		Nodes:             make([]NodeStats, 0, len(c.nodes)),
+		ByFlavor:          make(map[string]*PoolStats),
 	}
+	for _, f := range c.cfg.Flavors {
+		s.ByFlavor[f.Name] = new(PoolStats)
+	}
+	for _, batch := range c.commandBatches {
+		e := batch.event
+		e.Succeeded = batch.succeeded
+		e.Failed = batch.failed
+		s.Active = append(s.Active, e)
+	}
+	for id, n := range c.nodes {
+		since := n.ReadyAt
+		switch n.State {
+		case NodeStateStandby:
+			since = n.StandbyStartedAt
+		case NodeStateProvisioning:
+			since = n.ProvisionStartedAt
+		case NodeStateDraining:
+			since = n.DrainStartedAt
+		}
+		s.Nodes = append(s.Nodes, NodeStats{
+			ID:           id,
+			Flavor:       n.Flavor.Name,
+			Weight:       n.Flavor.Weight,
+			State:        n.State,
+			Since:        since,
+			LastSample:   n.LastSample,
+			PollFailures: n.PollFailures,
+			CPUs:         n.TotalCPUs,
+			UsedCPU:      n.LastUsedCPU,
+			Memory:       n.TotalMemMB,
+			UsedMemory:   n.LastUsedMemMB,
+			InFlight:     n.LastInFlight,
+		})
+	}
+	c.mu.Unlock()
+	for name := range s.Flavors {
+		if s.ByFlavor[name] == nil {
+			s.ByFlavor[name] = new(PoolStats)
+		}
+	}
+	for _, n := range s.Nodes {
+		s.Pool.add(n)
+		name := c.flavorKey(n.Flavor)
+		if s.ByFlavor[name] == nil {
+			s.ByFlavor[name] = new(PoolStats)
+		}
+		s.ByFlavor[name].add(n)
+	}
+	sort.Slice(s.Nodes, func(i, j int) bool { return s.Nodes[i].ID < s.Nodes[j].ID })
+	sort.Slice(s.Active, func(i, j int) bool { return s.Active[i].Started.Before(s.Active[j].Started) })
+	o := s.Observation
+	s.RecentArrivals, s.BacklogCount, s.IntervalRejections = o.Traffic.RecentArrivals, o.Traffic.BacklogCount, o.Traffic.IntervalRejections
+	s.LastEnergyKWh, s.LastAllocCost = o.EnergyKWh, o.Cost
+	return s
 }
