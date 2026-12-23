@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -117,7 +118,16 @@ func main() {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
-	e.Use(middleware.Recover())
+	if tuiActive {
+		// Prevent Echo's default stdout/stderr logger from corrupting the TUI alternate screen.
+		e.Logger.SetOutput(io.Discard)
+		stdErrLog := slog.NewLogLogger(logger.Handler(), slog.LevelError)
+		e.StdLogger = stdErrLog
+		e.Server.ErrorLog = stdErrLog
+	}
+	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{
+		DisablePrintStack: tuiActive,
+	}))
 
 	if err := mab.ValidateRewardConfiguration(); err != nil {
 		fatal("invalid MAB reward configuration", "err", err)
