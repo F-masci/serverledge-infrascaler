@@ -33,7 +33,7 @@ func TestLBMonitoring(t *testing.T) {
 		case "reject":
 			w.WriteHeader(429)
 		case "error":
-			w.WriteHeader(503)
+			w.WriteHeader(500)
 		default:
 			w.Header().Set("Serverledge-Node-Tag", "live")
 			w.Header().Set("Serverledge-Warm-Start", "false")
@@ -70,7 +70,7 @@ func TestLBMonitoring(t *testing.T) {
 	}
 	request("POST", path+"?async", 200)
 	request("POST", path+"?reject", 429)
-	request("POST", path+"?error", 503)
+	request("POST", path+"?error", 500)
 	backend.Close()
 	request("POST", path, 502)
 	monitor := func() {
@@ -145,7 +145,7 @@ func TestLBMonitoring(t *testing.T) {
 		}
 	}
 	monitor()
-	if got := lbstats.RingTelemetry.SnapshotRing("live", false); got.RecentArrivals != initial.RecentArrivals+5 || got.BacklogCount != 0 || got.IntervalColdStartRate != 1 {
+	if got := lbstats.RingTelemetry.SnapshotRing("live", false); got.RecentArrivals != initial.RecentArrivals+5 || got.BacklogCount != 0 || got.IntervalColdStartRate != 1 || got.IntervalRejections != initial.IntervalRejections+3 {
 		t.Fatalf("IC observation changed: %+v", got)
 	}
 	request("GET", "/telemetry/rings/live?reset=true", 200)

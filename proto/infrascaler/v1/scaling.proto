@@ -32,6 +32,8 @@ message ObserveRingRequest {
   // When true, closes and resets interval accumulators (arrivals, delay, energy, rejections)
   // for the next control interval Delta.
   bool reset_interval = 2;
+  // Repeating the latest reset with this ID returns its original snapshot.
+  string observation_id = 3;
 }
 
 // RingObservation captures the aggregated state of a single homogeneous ring
@@ -54,12 +56,12 @@ message RingObservation {
   double cpu_utilization = 9;
   double memory_utilization = 10;
 
-  // Pool capacity, lifecycle counts, and quotas.
+  // Pool capacity, lifecycle states and quotas in equivalent weight units.
   int32 ready_nodes = 11;
   int32 provisioning_nodes = 12;
   int32 draining_nodes = 13;
   int32 standby_nodes = 14; // Suspended (STANDBY / PAUSED) nodes held ready for fast resume.
-  int32 remaining_quota = 15; // Remaining quota of nodes that can be provisioned in this ring.
+  int32 remaining_quota = 15; // Remaining capacity that can be provisioned in this ring.
   int32 min_nodes = 16;
   int32 max_nodes = 17;
 
@@ -78,6 +80,27 @@ message RingObservation {
   double mab_selected_share = 23;
   double mab_fallback_rate = 24;
   double mab_fallback_in_rate = 25;
+  ObservationQuality quality = 26;
+  // Upper bounds in physical nodes. Flavor selection may admit a smaller batch.
+  optional int32 max_scale_out_count = 27;
+  optional int32 max_scale_in_count = 28;
+  // Shared by all ICs reading the same LB. Take one delta per instance.
+  string lb_instance_id = 29;
+  int64 unassigned_rejections_total = 30;
+}
+
+message ObservationQuality {
+  bool discovery_ok = 1;
+  bool traffic_configured = 2;
+  bool traffic_ok = 3;
+  bool energy_ok = 4;
+  bool cost_ok = 5;
+  int32 expected_workers = 6;
+  int32 sampled_workers = 7;
+  double window_seconds = 8;
+  string observation_id = 9;
+  // Detect an intervening reset or controller restart between consecutive samples.
+  string previous_observation_id = 10;
 }
 
 // ScalingCommand is issued by the Zone Controller to an Infra Controller.
@@ -92,6 +115,8 @@ message ScalingCommand {
   double deadline_s = 7;
   // Number of nodes to scale in this command (<= 1 defaults to 1).
   int32 count = 8;
+  // Opt in to per-ring optimistic concurrency, including version zero.
+  bool check_state_version = 9;
 }
 
 // ScalingResult is the receipt or terminal outcome of a ScalingCommand.
@@ -101,6 +126,10 @@ message ScalingResult {
   optional string reason = 3;
   optional string node_name = 4;
   optional double completed_at_s = 5;
+  // Terminal batches can succeed for only a subset of the requested nodes.
+  optional int32 scheduled = 6;
+  optional int32 succeeded = 7;
+  optional int32 failed = 8;
 }
 
 // GetCommandStatusRequest reconciles a previously submitted command_id (e.g. after timeout).

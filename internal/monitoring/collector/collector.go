@@ -123,6 +123,17 @@ func (c Collector) Fetch(ctx context.Context, t model.Target) (*model.Sample, st
 		} else {
 			result.MissingOutcomes = true
 		}
+	case model.ZC:
+		var stats struct {
+			ControlMode string  `json:"control_mode"`
+			Decisions   *uint64 `json:"decisions"`
+			Config      struct {
+				Rings []string `json:"rings"`
+			} `json:"config"`
+		}
+		if json.Unmarshal(header.Stats, &stats) != nil || stats.Decisions == nil || len(stats.Config.Rings) == 0 || (stats.ControlMode != "observe" && stats.ControlMode != "active") {
+			return nil, "invalid zone controller"
+		}
 	case model.IC:
 		var stats struct {
 			Pool *ic.Pool `json:"pool"`

@@ -154,13 +154,12 @@ func InvokeFunction(c echo.Context) error {
 		if r.Fun.SLOTargetS > 0 {
 			latencyCostS = executionReport.ResponseTime - r.Fun.SLOTargetS
 		}
-		if latencyCostS < 0 {
-			latencyCostS = 0
-		}
-		// Let the LB read the worker time without decoding the execution payload again.
+		// The LB applies the SLO after including wake-up time, so it needs the signed margin.
 		if c.Request().Header.Get("Serverledge-MAB-Request-ID") != "" {
+			c.Response().Header().Set("Serverledge-Latency-Delta-S", strconv.FormatFloat(latencyCostS, 'g', -1, 64))
 			c.Response().Header().Set("Serverledge-Response-Time-S", strconv.FormatFloat(executionReport.ResponseTime, 'g', -1, 64))
 		}
+		latencyCostS = max(0, latencyCostS)
 		c.Response().Header().Set("Serverledge-Warm-Start", fmt.Sprintf("%t", executionReport.IsWarmStart))
 		c.Response().Header().Set("Serverledge-Latency-Cost-S", fmt.Sprintf("%f", latencyCostS))
 		return c.JSON(http.StatusOK, function.Response{Success: true, ExecutionReport: *executionReport})

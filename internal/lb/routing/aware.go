@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"strconv"
 	"sync"
 	"time"
 
@@ -197,6 +196,14 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	// compute the set of tags that are compatible with the function.
 	compatibleTags := b.compatibleTagsForFunction(fun)
 	if len(compatibleTags) == 0 {
+		// A known pool can have zero capacity with wake-up disabled. A function
+		// unsupported by every known pool cannot benefit from scaling.
+		for tag, arch := range b.tagToArch {
+			if fun.SupportsArch(arch) && mab.MachineTagMatchesRequirement(tag, fun.TagPattern) {
+				compatibleTags = append(compatibleTags, tag)
+			}
+		}
+		recordUnrouted(compatibleTags)
 		lbstats.Counters.NoCompatibleRing.Add(1)
 		logging.L().Warn("no compatible machine tag available", "function", funcName)
 		proxy.SetHardwareNotSupported(c, funcName)
@@ -205,6 +212,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 
 	targetTag := b.selector().Select(funcName, b.mode, compatibleTags, ctx)
 	if targetTag == "" {
+		recordUnrouted(compatibleTags)
 		lbstats.Counters.SelectionFailure.Add(1)
 		logging.L().Warn("unable to select compatible tag", "function", funcName)
 		proxy.SetHardwareNotSupported(c, funcName)
@@ -218,7 +226,9 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	ring := b.rings[targetTag]
 	isEmptyRing := ring == nil || ring.Size() == 0
 	var wakeWait time.Duration
-	if isEmptyRing && b.wakeHolder.IsWakeable(targetTag) {
+	held := isEmptyRing && b.wakeHolder.IsWakeable(targetTag)
+	if held {
+		proxy.Hold(c, targetTag)
 		holdStart := time.Now()
 		b.mu.Unlock()
 		lbstats.Counters.WaitingWake.Add(1)
@@ -226,7 +236,6 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		lbstats.Counters.WaitingWake.Add(-1)
 		b.mu.Lock()
 		wakeWait = time.Since(holdStart)
-		holdWaitS := wakeWait.Seconds()
 
 		if !woken {
 			// The hold timeout expired or the context was canceled before a node became ready.
@@ -239,16 +248,12 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 				lbstats.RingTelemetry.RecordMABSelection(targetTag, "")
 			}
 
-			lbstats.RingTelemetry.RecordRejection(targetTag)
 			if c.Request().Context().Err() == nil {
 				lbstats.Counters.WakeTimeouts.Add(1)
 				logging.L().Warn("wake-on-demand hold timeout", "function", funcName, "ring", targetTag)
 			}
 			proxy.SetHardwareNotSupported(c, funcName)
 			return nil
-		}
-		if holdWaitS > 0 {
-			c.Request().Header.Set("Serverledge-Hold-Wait-S", strconv.FormatFloat(holdWaitS, 'f', 6, 64))
 		}
 	}
 
@@ -286,7 +291,9 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 			lbstats.RingTelemetry.RecordMABSelection(targetTag, "")
 		}
 
-		lbstats.RingTelemetry.RecordRejection(targetTag)
+		if !held {
+			lbstats.RingTelemetry.RecordRejection(targetTag)
+		}
 		lbstats.Counters.NoCandidate.Add(1)
 		logging.L().Warn("no candidate available after fallback", "function", funcName, "selected_arm", targetTag)
 		proxy.SetHardwareNotSupported(c, funcName)
@@ -296,6 +303,9 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	candidateTag := topology.GetTargetMachineTag(candidate)
 
 	if candidateTag == "" {
+		if !held {
+			lbstats.RingTelemetry.RecordRejection(targetTag)
+		}
 		if b.mode == policy.MAB {
 			mab.CancelDecision(reqID, "candidate_missing_machine_tag")
 			lbstats.RingTelemetry.RecordMABSelection(targetTag, "")
@@ -334,6 +344,9 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 				nil,
 			)
 
+			if !held {
+				lbstats.RingTelemetry.RecordRejection(targetTag)
+			}
 			lbstats.Counters.SelectionFailure.Add(1)
 			logging.L().Warn("MAB decision record missing",
 				"req_id", reqID,
@@ -461,6 +474,11 @@ func (b *ArchitectureAwareBalancer) RemoveTarget(name string) bool {
 }
 
 func (b *ArchitectureAwareBalancer) RegisterWakeRing(ringID, arch string, timeout time.Duration, waker wake.RingWaker) {
+	if ringID != "" && arch != "" {
+		b.mu.Lock()
+		b.tagToArch[ringID] = arch
+		b.mu.Unlock()
+	}
 	b.wakeHolder.RegisterRing(ringID, arch, timeout, waker)
 	// If MAB is enabled, add the ring as an arm to the bandit manager for exploration/exploitation.
 	if b.mode == policy.MAB && b.wakeHolder.IsWakeable(ringID) {

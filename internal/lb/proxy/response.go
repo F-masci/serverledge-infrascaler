@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -61,22 +62,6 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 		freeCpuStr := res.Header.Get("Serverledge-Free-CPU")
 		timestampStr := res.Header.Get("Serverledge-Timestamp")
 		warmStartStr := res.Header.Get("Serverledge-Warm-Start")
-		latencyCostStr := res.Header.Get("Serverledge-Latency-Cost-S")
-
-		if res.StatusCode/100 == 2 && (warmStartStr == "true" || warmStartStr == "false") {
-			// The worker already clipped its penalty at zero. Adding the hold here
-			// charges the full wait even when the worker finished below its SLO.
-			latencyCostS, _ := strconv.ParseFloat(latencyCostStr, 64)
-			if res.Request != nil {
-				if holdStr := res.Request.Header.Get("Serverledge-Hold-Wait-S"); holdStr != "" {
-					if holdWaitS, err := strconv.ParseFloat(holdStr, 64); err == nil && holdWaitS > 0 {
-						latencyCostS += holdWaitS
-					}
-				}
-			}
-			isColdStart := warmStartStr != "true"
-			lbstats.RingTelemetry.RecordCompletion(machineTag, isColdStart, latencyCostS)
-		}
 		// Synchronous responses carry worker feedback. Async acceptance is a
 		// separate 200 response with a ReqId, without an execution report.
 		if request, ok := res.Request.Context().Value(invocationKey{}).(*invocation); ok && res.StatusCode/100 == 2 {
@@ -88,6 +73,16 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 				} else {
 					request.result = lbstats.Cold
 					lbstats.Counters.ColdStarts.Add(1)
+				}
+				// |----- hold -----|---- worker response ----|
+				// |--------- SLO or service --------| penalty |
+				// penalty = max(0, hold + (worker response - threshold))
+				delta := res.Header.Get("Serverledge-Latency-Delta-S")
+				if delta == "" {
+					delta = res.Header.Get("Serverledge-Latency-Cost-S")
+				}
+				if value, err := strconv.ParseFloat(delta, 64); err == nil && !math.IsNaN(value) && !math.IsInf(value, 0) {
+					request.penalty = max(0, request.timing.WakeWait.Seconds()+value)
 				}
 				request.window = &lbstats.SyncTimings
 				if seconds, err := strconv.ParseFloat(res.Header.Get("Serverledge-Response-Time-S"), 64); err == nil && seconds > 0 && seconds < float64(1<<63)/float64(time.Second) {
@@ -128,6 +123,7 @@ func modifyResponse(isAware bool) func(*http.Response) error {
 		res.Header.Del("Serverledge-Response-Time-S")
 		res.Header.Del("Serverledge-Warm-Start")
 		res.Header.Del("Serverledge-Latency-Cost-S")
+		res.Header.Del("Serverledge-Latency-Delta-S")
 
 		// for experiments: we need to know which node ran the function
 		res.Header.Set("Serverledge-Node-Arch", nodeArch)

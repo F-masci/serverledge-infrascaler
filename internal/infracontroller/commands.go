@@ -45,6 +45,10 @@ func (c *Controller) ExecuteCommand(ctx context.Context, cmd *infrascalerv1.Scal
 		return c.storeRejectedLocked(cmdCopy, reason, false), nil
 	}
 
+	if cmdCopy.CheckStateVersion && cmdCopy.StateVersion != c.stateVersion {
+		return c.storeRejectedLocked(cmdCopy, "stale state version", false), nil
+	}
+
 	// Reject commands whose explicit deadline has already passed.
 	if cmdCopy.DeadlineS > 0 && float64(now.UnixNano())/1e9 > cmdCopy.DeadlineS {
 		c.logger.Warn("scaling command rejected", "cmd_id", cmdCopy.CommandId, "reason", "command deadline expired")
@@ -116,9 +120,10 @@ func (c *Controller) GetCommandStatus(commandID string) (*infrascalerv1.ScalingR
 func (c *Controller) registerCommandLocked(cmd *infrascalerv1.ScalingCommand, nodeNames []string, now time.Time, wake bool) *infrascalerv1.ScalingResult {
 	joined := strings.Join(nodeNames, ",")
 	res := &infrascalerv1.ScalingResult{
-		Command:  cmd,
-		Outcome:  infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
-		NodeName: &joined,
+		Command:   cmd,
+		Outcome:   infrascalerv1.CommandOutcome_COMMAND_OUTCOME_ACCEPTED,
+		NodeName:  &joined,
+		Scheduled: proto.Int32(int32(len(nodeNames))),
 	}
 	c.commands[cmd.CommandId] = res
 	event := commandEvent(cmd, now, wake)
@@ -172,6 +177,8 @@ func (c *Controller) updateCommandOutcome(commandID string, outcome infrascalerv
 		if batch.pending > 0 {
 			return
 		}
+		res.Succeeded = proto.Int32(int32(batch.succeeded))
+		res.Failed = proto.Int32(int32(batch.failed))
 		batch.event.Finished = time.Now()
 		batch.event.Succeeded, batch.event.Failed = batch.succeeded, batch.failed
 		if batch.firstErr != "" {
@@ -276,6 +283,8 @@ func commandEvent(cmd *infrascalerv1.ScalingCommand, now time.Time, wake bool) i
 func failureCategory(reason string) string {
 	prefix, _, _ := strings.Cut(reason, ":")
 	switch prefix {
+	case "stale state version":
+		return "stale_version"
 	case "ring mismatch":
 		return "ring_mismatch"
 	case "command deadline expired":

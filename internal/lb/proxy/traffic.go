@@ -19,6 +19,7 @@ type invocation struct {
 	timing    lbstats.Timing
 	window    *lbstats.TimingWindow
 	handle    lbstats.RingRequestHandle
+	penalty   float64
 	forwarded bool
 }
 
@@ -36,6 +37,13 @@ func Begin(c echo.Context, registry *lbstats.Registry, name string) *lbstats.Att
 	return &request.attempt
 }
 
+// Hold starts the backlog clock before the selected ring wakes up.
+func Hold(c echo.Context, tag string) {
+	if request, ok := c.Request().Context().Value(invocationKey{}).(*invocation); ok {
+		request.handle = lbstats.RingTelemetry.StartRequest(tag)
+	}
+}
+
 // Forward marks the handoff to Echo, including attempts that fail before
 // receiving a worker response. A missing tag must not hide a global attempt.
 func Forward(c echo.Context, tag, ring, target string, wakeWait time.Duration) {
@@ -47,7 +55,11 @@ func Forward(c echo.Context, tag, ring, target string, wakeWait time.Duration) {
 	now := time.Now()
 	request.timing.Routing = now.Sub(request.started) - wakeWait
 	request.attempt.Forward(ring, target, now)
-	request.handle = lbstats.RingTelemetry.StartRequest(tag)
+	if request.handle.SeqID == 0 {
+		request.handle = lbstats.RingTelemetry.StartRequest(tag)
+	} else if request.handle.RingID != tag {
+		request.handle = lbstats.RingTelemetry.Transfer(request.handle, tag)
+	}
 	request.forwarded = true
 	lbstats.Counters.Forwarded.Add(1)
 	lbstats.Counters.InFlight.Add(1)
@@ -109,5 +121,11 @@ func finishInvocation(c echo.Context, request *invocation, panicked bool, err er
 			request.result = lbstats.Other
 		}
 	}
+	// A client error or cancellation closes the backlog without charging the scaler.
+	result := request.result
+	if result == lbstats.Failed && status < 500 && err == nil && !panicked {
+		result = lbstats.Other
+	}
+	lbstats.RingTelemetry.FinishRequest(request.handle, result, request.penalty)
 	request.attempt.Finish(request.timing, request.result, status, now)
 }

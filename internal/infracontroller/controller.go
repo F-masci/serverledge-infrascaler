@@ -71,6 +71,9 @@ type commandBatchState struct {
 // Controller manages scaling, lifecycle transitions, quotas, idempotent command
 // tracking, and observations for a single ring (machine_tag), supporting multiple node flavors.
 type Controller struct {
+	observeMu       sync.Mutex
+	lastReset       time.Time
+	lastObservation *infrascalerv1.RingObservation
 	mu              sync.Mutex
 	cfg             Config
 	logger          *slog.Logger

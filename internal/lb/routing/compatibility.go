@@ -7,6 +7,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	"github.com/serverledge-faas/serverledge/internal/logging"
+	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 )
 
 // compatibleTagsForFunction returns the machine tags that can currently execute fun.
@@ -66,4 +67,13 @@ func (b *ArchitectureAwareBalancer) compatibleTagsForFunction(fun *function.Func
 
 	logging.L().Debug("computed compatible tags", "function", fun.Name, "tags", strings.Join(compatibleTags, ","))
 	return compatibleTags
+}
+
+// Only a unique compatible ring can own a refusal before assignment.
+func recordUnrouted(tags []string) {
+	if len(tags) == 1 {
+		lbstats.RingTelemetry.RecordRejection(tags[0])
+	} else if len(tags) > 1 {
+		lbstats.RingTelemetry.RecordRejection("")
+	}
 }

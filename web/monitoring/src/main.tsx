@@ -259,7 +259,7 @@ function Overview({ v, points }: { v: View; points: Point[] }) {
               <a className="entry" href={serviceLink(m)} key={m.kind + m.id}>
                 <Boxes size={16} />
                 <span>
-                  {m.kind === 'controllers' ? 'Infrastructure controller · ' + m.ring : 'Load balancer'}{' '}
+                  {m.kind === 'controllers' ? 'Infrastructure controller · ' + m.ring : m.kind === 'zone-controllers' ? 'Zone controller' : 'Load balancer'}{' '}
                   · {m.id}
                 </span>
                 <Badge value={m.state} />
@@ -288,6 +288,7 @@ function App() {
     workers: 'Workers',
     functions: 'Functions',
     'load-balancers': 'Load balancers',
+    'zone-controllers': 'Zone controllers',
     controllers: 'Rings & controllers',
   }
   const [, section, ...parts] = path.split('/')
@@ -380,7 +381,7 @@ function App() {
             </div>
           </div>
           <div className="controls">
-            {(!page || (id && page !== 'controllers')) && (
+            {(!page || (id && page !== 'controllers' && page !== 'zone-controllers')) && (
               <label className="range">
                 <Clock3 size={15} />
                 <select
@@ -420,7 +421,7 @@ function App() {
           ) : (
             <Functions key={key} v={v} paused={paused} />
           )
-        ) : page === 'controllers' || page === 'load-balancers' ? (
+        ) : page === 'zone-controllers' || page === 'controllers' || page === 'load-balancers' ? (
           id ? (
             <ServiceView key={key} v={v} minutes={minutes} paused={paused} kind={page} id={id} />
           ) : (

@@ -5,11 +5,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
 	lbapi "github.com/serverledge-faas/serverledge/internal/lb/api"
+	"github.com/serverledge-faas/serverledge/internal/lb/proxy"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
@@ -50,17 +53,17 @@ func TestRingTelemetryCompletionAndReset(t *testing.T) {
 		t.Fatalf("expected positive window_duration_s, got %f", snap1.WindowDurationS)
 	}
 
-	tracker.RecordCompletion("arm64", true, 0.35)
-	tracker.FinishRequest(reqA, false)
+	tracker.FinishRequest(reqA, lbstats.Cold, 0.35)
 
-	tracker.RecordCompletion("arm64", false, 0.15)
-	tracker.FinishRequest(reqB, true)
+	tracker.FinishRequest(reqB, lbstats.Warm, 0.15)
+	tracker.FinishRequest(reqB, lbstats.Failed, 0) // Duplicate callback.
+	tracker.RecordRejection("arm64")
 	tracker.RecordRejection("arm64")
 
 	snap2 := tracker.SnapshotRing("arm64", true)
 
-	if snap2.RecentArrivals != 1 {
-		t.Fatalf("expected 1 recent arrival in window 2 (admission rejection), got %d", snap2.RecentArrivals)
+	if snap2.RecentArrivals != 2 {
+		t.Fatalf("expected 2 admission rejections in window 2, got %d", snap2.RecentArrivals)
 	}
 	if snap2.BacklogCount != 0 {
 		t.Fatalf("expected backlog_count=0 after completions, got %d", snap2.BacklogCount)
@@ -85,6 +88,7 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 
 	handle := lbstats.RingTelemetry.StartRequest("amd64")
 	lbstats.RingTelemetry.RecordRejection("arm64")
+	lbstats.RingTelemetry.RecordRejection("")
 
 	// GET /telemetry/rings without reset should report both rings.
 	req := httptest.NewRequest(http.MethodGet, lbapi.TelemetryRingsPath, nil)
@@ -133,7 +137,7 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	}
 
 	// Completing the amd64 request clears its backlog.
-	lbstats.RingTelemetry.FinishRequest(handle, false)
+	lbstats.RingTelemetry.FinishRequest(handle, lbstats.Other, 0)
 	reqAmd := httptest.NewRequest(http.MethodGet, "/telemetry/rings/amd64", nil)
 	recAmd := httptest.NewRecorder()
 	e.ServeHTTP(recAmd, reqAmd)
@@ -143,6 +147,13 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	}
 	if amdSnap.BacklogCount != 0 {
 		t.Fatalf("expected amd64 backlog_count=0 after finish, got %d", amdSnap.BacklogCount)
+	}
+
+	recZone := httptest.NewRecorder()
+	e.ServeHTTP(recZone, httptest.NewRequest(http.MethodGet, "/telemetry/zone", nil))
+	var zone lbtelemetry.ZoneCounters
+	if err := json.Unmarshal(recZone.Body.Bytes(), &zone); err != nil || zone.InstanceID == "" || zone.UnassignedRejections != 1 || amdSnap.Zone == nil || *amdSnap.Zone != zone {
+		t.Fatalf("shared counters changed after reset: %+v %+v", zone, amdSnap.Zone)
 	}
 
 	// Unknown ring returns a clean zero snapshot (not 404).
@@ -158,5 +169,46 @@ func TestRingTelemetryHTTPEndpoints(t *testing.T) {
 	}
 	if unknownSnap.RingID != "idle-pool" || unknownSnap.RecentArrivals != 0 || unknownSnap.BacklogCount != 0 {
 		t.Fatalf("unexpected idle ring snapshot: %+v", unknownSnap)
+	}
+}
+
+type heldBalancer struct {
+	middleware.ProxyBalancer
+	target *middleware.ProxyTarget
+	held   lbtelemetry.RingTelemetrySnapshot
+}
+
+func (b *heldBalancer) Next(c echo.Context) *middleware.ProxyTarget {
+	proxy.Hold(c, "edge-x86")
+	b.held = lbstats.RingTelemetry.SnapshotRing("edge-x86", true)
+	proxy.Forward(c, "edge-x86", "edge-x86", "worker", time.Second)
+	return b.target
+}
+
+func TestRingTelemetryHeldCompletion(t *testing.T) {
+	// One second held, 1.5 s on the worker, 2 s SLO: only 0.5 s is late.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Serverledge-Warm-Start", "false")
+		w.Header().Set("Serverledge-Latency-Cost-S", "0")
+		w.Header().Set("Serverledge-Latency-Delta-S", "-0.5")
+		w.Write([]byte("{}"))
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &heldBalancer{target: &middleware.ProxyTarget{Name: "worker", URL: target}}
+	e := echo.New()
+	proxy.Register(e, b, false, nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/invoke/test", nil))
+	if rec.Code != 200 || rec.Header().Get("Serverledge-Latency-Delta-S") != "" {
+		t.Fatal(rec)
+	}
+	done := lbstats.RingTelemetry.SnapshotRing("edge-x86", true)
+	if b.held.RecentArrivals != 1 || b.held.BacklogCount != 1 || b.held.IntervalColdStartRate != 0 ||
+		done.RecentArrivals != 0 || done.BacklogCount != 0 || done.IntervalColdStartRate != 1 || done.IntervalResponseTimeS != 0.5 {
+		t.Fatalf("hold=%+v done=%+v", b.held, done)
 	}
 }

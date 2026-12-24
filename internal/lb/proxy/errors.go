@@ -59,14 +59,6 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 				return
 			}
 			finishInvocation(c, request, panicked, err)
-			if request.forwarded {
-				status := c.Response().Status
-				rejected := panicked || err != nil ||
-					status == http.StatusTooManyRequests ||
-					status == http.StatusServiceUnavailable ||
-					status >= http.StatusBadGateway
-				lbstats.RingTelemetry.FinishRequest(request.handle, rejected)
-			}
 		}()
 
 		// Only recover a routing refusal that has an explicit status.

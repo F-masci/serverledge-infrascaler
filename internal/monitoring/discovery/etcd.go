@@ -29,6 +29,9 @@ func Parse(area, key string, payload []byte) (model.Target, bool) {
 	t := model.Target{ID: id, Kind: model.Worker, Ring: r.MachineTag, Arch: r.Arch, Flavor: r.Flavor}
 	port := r.APIPort
 	switch parts[0] {
+	case "__zc":
+		t.Kind = model.ZC
+		t.Ring = ""
 	case "__lb":
 		t.Kind = model.LB
 	case "__ic":

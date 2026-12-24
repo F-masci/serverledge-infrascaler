@@ -96,6 +96,18 @@ function Table({ title, columns, rows }: { title: string; columns: string[]; row
 }
 export function Services({ v, kind }: { v: View; kind: string }) {
   const rows = v.components.filter((m) => m.kind === kind)
+  if (kind === 'zone-controllers')
+    return (
+      <Table
+        title="Registered zone controllers"
+        columns={['Controller', 'Status', 'Last sample']}
+        rows={rows.map((m) => [
+          <a href={serviceLink(m)}>{m.id}</a>,
+          <Badge value={state(m)} />,
+          m.last_success_at && clock(m.last_success_at),
+        ])}
+      />
+    )
   if (kind === 'load-balancers')
     return (
       <Table
@@ -121,7 +133,7 @@ export function Services({ v, kind }: { v: View; kind: string }) {
     )
   const rings = new Map<string, Member[]>()
   for (const m of v.components) {
-    if (m.kind === 'load-balancers') continue
+    if (m.kind === 'load-balancers' || m.kind === 'zone-controllers') continue
     if (!rings.has(m.ring)) rings.set(m.ring, [])
     rings.get(m.ring)!.push(m)
   }
@@ -292,6 +304,55 @@ function Controller({ ic, v }: { ic: IC; v: View }) {
     </>
   )
 }
+type ZoneStats = {
+  control_mode: string
+  mode: string
+  config: { rings: string[] }
+  interval_s: number
+  decisions: number
+  observations: number
+  skipped: number
+  overruns: number
+  pending_commands: number
+  last_error?: string
+  actuator: Record<string, number>
+  costs: Record<string, number>
+  timeline: { time_s: number; arrivals: number; reward: number; rejections: number; response_time_s: number }[]
+  events: { time_s: number; decision_id: number; ring_id: string; action: string; count: number; outcome: string; succeeded?: number }[]
+}
+
+function ZoneController({ stats: s }: { stats: ZoneStats }) {
+  const a = s.actuator
+  return (
+    <>
+      {s.last_error && <div className="notice">{s.last_error}</div>}
+      <div className="grid3">
+        <Facts title="Control loop" items={{
+          Mode: s.control_mode, Policy: s.mode, 'Ring order': s.config.rings.join(' → '),
+          'Period (s)': s.interval_s, Observations: s.observations, Decisions: s.decisions,
+          Skipped: s.skipped, 'Missed deadlines': s.overruns,
+        }} />
+        <Facts title="Scaling" items={{
+          'Unknown outcomes (nodes)': a.scale_in_unknown + a.scale_out_unknown,
+          'Pending commands': s.pending_commands, 'Hold decisions': a.hold_count,
+          'Scale out · requested / completed / failed': [a.scale_out_requested, a.scale_out_completed, a.scale_out_failed].join(' / '),
+          'Scale in · requested / completed / failed': [a.scale_in_requested, a.scale_in_completed, a.scale_in_failed].join(' / '),
+        }} />
+        <Facts title="Valid intervals · totals" items={{
+          'Energy (kWh)': fmt(s.costs.total_energy_kwh, 6),
+          'Allocation cost': fmt(s.costs.total_monetary_cost, 5),
+          'Latency penalty (s)': fmt(s.costs.total_response_time_s, 3),
+          Rejections: s.costs.total_rejections, Reward: fmt(s.costs.total_reward, 3),
+        }} />
+      </div>
+      <Table title="Recent intervals" columns={['Elapsed (s)', 'Arrivals', 'Rejections', 'Latency penalty (s)', 'Reward']}
+        rows={s.timeline.slice().reverse().map(t => [t.time_s, t.arrivals, t.rejections, fmt(t.response_time_s, 3), fmt(t.reward, 3)])} />
+      <Table title="Command receipts" columns={['Elapsed (s)', 'Decision', 'Ring', 'Action', 'Requested', 'Outcome', 'Succeeded']}
+        rows={s.events.slice().reverse().map(e => [e.time_s, e.decision_id, e.ring_id, e.action, e.count, e.outcome, e.succeeded])} />
+    </>
+  )
+}
+
 export function ServiceView({
   v,
   kind,
@@ -305,8 +366,7 @@ export function ServiceView({
   minutes: number
   paused: boolean
 }) {
-  const isLB = (value: LB | IC): value is LB => 'traffic' in value.stats
-  const { data: d, message } = usePage<Service & { snapshot: LB | IC | null }>(
+  const { data: d, message } = usePage<Service & { snapshot: LB | IC | {stats: ZoneStats} | null }>(
     kind + '/' + encodeURIComponent(id),
     v.revision,
     paused,
@@ -331,14 +391,16 @@ export function ServiceView({
         </div>
       )}
       {d.snapshot &&
-        (isLB(d.snapshot) ? (
+        ('control_mode' in d.snapshot.stats ? (
+          <ZoneController stats={d.snapshot.stats} />
+        ) : 'routing_policy' in d.snapshot ? (
           <Balancer
             lb={d.snapshot}
             points={d.history.filter((p) => end - Date.parse(p.at) < minutes * 60000)}
             interval={v.interval_seconds}
           />
         ) : (
-          <Controller ic={d.snapshot} v={v} />
+          <Controller ic={d.snapshot as IC} v={v} />
         ))}
     </>
   )

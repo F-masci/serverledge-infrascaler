@@ -185,8 +185,8 @@ func (s *Store) commit(m *member) {
 				m.Span = gap.Seconds()
 			}
 		}
-		if t.Kind == model.IC {
-			// Controller snapshots describe the pool. They have no ingress counter.
+		if t.Kind == model.IC || t.Kind == model.ZC {
+			// Controller snapshots describe scaling. They have no ingress counter.
 			m.Point = model.Point{At: sample.At}
 		} else {
 			m.Point, m.functions = aggregation.Measure(prev, sample)

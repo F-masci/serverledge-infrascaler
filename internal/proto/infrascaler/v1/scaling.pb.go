@@ -144,6 +144,8 @@ type ObserveRingRequest struct {
 	// When true, closes and resets interval accumulators (arrivals, delay, energy, rejections)
 	// for the next control interval Delta.
 	ResetInterval bool `protobuf:"varint,2,opt,name=reset_interval,json=resetInterval,proto3" json:"reset_interval,omitempty"`
+	// Repeating the latest reset with this ID returns its original snapshot.
+	ObservationId string `protobuf:"bytes,3,opt,name=observation_id,json=observationId,proto3" json:"observation_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -192,6 +194,13 @@ func (x *ObserveRingRequest) GetResetInterval() bool {
 	return false
 }
 
+func (x *ObserveRingRequest) GetObservationId() string {
+	if x != nil {
+		return x.ObservationId
+	}
+	return ""
+}
+
 // RingObservation captures the aggregated state of a single homogeneous ring
 // over the latest control interval Delta.
 type RingObservation struct {
@@ -210,12 +219,12 @@ type RingObservation struct {
 	// Resource utilization across ready nodes in [0.0, 1.0].
 	CpuUtilization    float64 `protobuf:"fixed64,9,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
 	MemoryUtilization float64 `protobuf:"fixed64,10,opt,name=memory_utilization,json=memoryUtilization,proto3" json:"memory_utilization,omitempty"`
-	// Pool capacity, lifecycle counts, and quotas.
+	// Pool capacity, lifecycle states and quotas in equivalent weight units.
 	ReadyNodes        int32 `protobuf:"varint,11,opt,name=ready_nodes,json=readyNodes,proto3" json:"ready_nodes,omitempty"`
 	ProvisioningNodes int32 `protobuf:"varint,12,opt,name=provisioning_nodes,json=provisioningNodes,proto3" json:"provisioning_nodes,omitempty"`
 	DrainingNodes     int32 `protobuf:"varint,13,opt,name=draining_nodes,json=drainingNodes,proto3" json:"draining_nodes,omitempty"`
 	StandbyNodes      int32 `protobuf:"varint,14,opt,name=standby_nodes,json=standbyNodes,proto3" json:"standby_nodes,omitempty"`       // Suspended (STANDBY / PAUSED) nodes held ready for fast resume.
-	RemainingQuota    int32 `protobuf:"varint,15,opt,name=remaining_quota,json=remainingQuota,proto3" json:"remaining_quota,omitempty"` // Remaining quota of nodes that can be provisioned in this ring.
+	RemainingQuota    int32 `protobuf:"varint,15,opt,name=remaining_quota,json=remainingQuota,proto3" json:"remaining_quota,omitempty"` // Remaining capacity that can be provisioned in this ring.
 	MinNodes          int32 `protobuf:"varint,16,opt,name=min_nodes,json=minNodes,proto3" json:"min_nodes,omitempty"`
 	MaxNodes          int32 `protobuf:"varint,17,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
 	// Infrastructure cost over the interval.
@@ -227,11 +236,18 @@ type RingObservation struct {
 	// Number of scaling operations currently in progress in this ring.
 	PendingOperations int32 `protobuf:"varint,22,opt,name=pending_operations,json=pendingOperations,proto3" json:"pending_operations,omitempty"`
 	// MAB-aware routing telemetry over the interval, in [0.0, 1.0].
-	MabSelectedShare  float64 `protobuf:"fixed64,23,opt,name=mab_selected_share,json=mabSelectedShare,proto3" json:"mab_selected_share,omitempty"`
-	MabFallbackRate   float64 `protobuf:"fixed64,24,opt,name=mab_fallback_rate,json=mabFallbackRate,proto3" json:"mab_fallback_rate,omitempty"`
-	MabFallbackInRate float64 `protobuf:"fixed64,25,opt,name=mab_fallback_in_rate,json=mabFallbackInRate,proto3" json:"mab_fallback_in_rate,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	MabSelectedShare  float64             `protobuf:"fixed64,23,opt,name=mab_selected_share,json=mabSelectedShare,proto3" json:"mab_selected_share,omitempty"`
+	MabFallbackRate   float64             `protobuf:"fixed64,24,opt,name=mab_fallback_rate,json=mabFallbackRate,proto3" json:"mab_fallback_rate,omitempty"`
+	MabFallbackInRate float64             `protobuf:"fixed64,25,opt,name=mab_fallback_in_rate,json=mabFallbackInRate,proto3" json:"mab_fallback_in_rate,omitempty"`
+	Quality           *ObservationQuality `protobuf:"bytes,26,opt,name=quality,proto3" json:"quality,omitempty"`
+	// Upper bounds in physical nodes. Flavor selection may admit a smaller batch.
+	MaxScaleOutCount *int32 `protobuf:"varint,27,opt,name=max_scale_out_count,json=maxScaleOutCount,proto3,oneof" json:"max_scale_out_count,omitempty"`
+	MaxScaleInCount  *int32 `protobuf:"varint,28,opt,name=max_scale_in_count,json=maxScaleInCount,proto3,oneof" json:"max_scale_in_count,omitempty"`
+	// Shared by all ICs reading the same LB. Take one delta per instance.
+	LbInstanceId              string `protobuf:"bytes,29,opt,name=lb_instance_id,json=lbInstanceId,proto3" json:"lb_instance_id,omitempty"`
+	UnassignedRejectionsTotal int64  `protobuf:"varint,30,opt,name=unassigned_rejections_total,json=unassignedRejectionsTotal,proto3" json:"unassigned_rejections_total,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *RingObservation) Reset() {
@@ -439,6 +455,158 @@ func (x *RingObservation) GetMabFallbackInRate() float64 {
 	return 0
 }
 
+func (x *RingObservation) GetQuality() *ObservationQuality {
+	if x != nil {
+		return x.Quality
+	}
+	return nil
+}
+
+func (x *RingObservation) GetMaxScaleOutCount() int32 {
+	if x != nil && x.MaxScaleOutCount != nil {
+		return *x.MaxScaleOutCount
+	}
+	return 0
+}
+
+func (x *RingObservation) GetMaxScaleInCount() int32 {
+	if x != nil && x.MaxScaleInCount != nil {
+		return *x.MaxScaleInCount
+	}
+	return 0
+}
+
+func (x *RingObservation) GetLbInstanceId() string {
+	if x != nil {
+		return x.LbInstanceId
+	}
+	return ""
+}
+
+func (x *RingObservation) GetUnassignedRejectionsTotal() int64 {
+	if x != nil {
+		return x.UnassignedRejectionsTotal
+	}
+	return 0
+}
+
+type ObservationQuality struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	DiscoveryOk       bool                   `protobuf:"varint,1,opt,name=discovery_ok,json=discoveryOk,proto3" json:"discovery_ok,omitempty"`
+	TrafficConfigured bool                   `protobuf:"varint,2,opt,name=traffic_configured,json=trafficConfigured,proto3" json:"traffic_configured,omitempty"`
+	TrafficOk         bool                   `protobuf:"varint,3,opt,name=traffic_ok,json=trafficOk,proto3" json:"traffic_ok,omitempty"`
+	EnergyOk          bool                   `protobuf:"varint,4,opt,name=energy_ok,json=energyOk,proto3" json:"energy_ok,omitempty"`
+	CostOk            bool                   `protobuf:"varint,5,opt,name=cost_ok,json=costOk,proto3" json:"cost_ok,omitempty"`
+	ExpectedWorkers   int32                  `protobuf:"varint,6,opt,name=expected_workers,json=expectedWorkers,proto3" json:"expected_workers,omitempty"`
+	SampledWorkers    int32                  `protobuf:"varint,7,opt,name=sampled_workers,json=sampledWorkers,proto3" json:"sampled_workers,omitempty"`
+	WindowSeconds     float64                `protobuf:"fixed64,8,opt,name=window_seconds,json=windowSeconds,proto3" json:"window_seconds,omitempty"`
+	ObservationId     string                 `protobuf:"bytes,9,opt,name=observation_id,json=observationId,proto3" json:"observation_id,omitempty"`
+	// Detect an intervening reset or controller restart between consecutive samples.
+	PreviousObservationId string `protobuf:"bytes,10,opt,name=previous_observation_id,json=previousObservationId,proto3" json:"previous_observation_id,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *ObservationQuality) Reset() {
+	*x = ObservationQuality{}
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ObservationQuality) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ObservationQuality) ProtoMessage() {}
+
+func (x *ObservationQuality) ProtoReflect() protoreflect.Message {
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ObservationQuality.ProtoReflect.Descriptor instead.
+func (*ObservationQuality) Descriptor() ([]byte, []int) {
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ObservationQuality) GetDiscoveryOk() bool {
+	if x != nil {
+		return x.DiscoveryOk
+	}
+	return false
+}
+
+func (x *ObservationQuality) GetTrafficConfigured() bool {
+	if x != nil {
+		return x.TrafficConfigured
+	}
+	return false
+}
+
+func (x *ObservationQuality) GetTrafficOk() bool {
+	if x != nil {
+		return x.TrafficOk
+	}
+	return false
+}
+
+func (x *ObservationQuality) GetEnergyOk() bool {
+	if x != nil {
+		return x.EnergyOk
+	}
+	return false
+}
+
+func (x *ObservationQuality) GetCostOk() bool {
+	if x != nil {
+		return x.CostOk
+	}
+	return false
+}
+
+func (x *ObservationQuality) GetExpectedWorkers() int32 {
+	if x != nil {
+		return x.ExpectedWorkers
+	}
+	return 0
+}
+
+func (x *ObservationQuality) GetSampledWorkers() int32 {
+	if x != nil {
+		return x.SampledWorkers
+	}
+	return 0
+}
+
+func (x *ObservationQuality) GetWindowSeconds() float64 {
+	if x != nil {
+		return x.WindowSeconds
+	}
+	return 0
+}
+
+func (x *ObservationQuality) GetObservationId() string {
+	if x != nil {
+		return x.ObservationId
+	}
+	return ""
+}
+
+func (x *ObservationQuality) GetPreviousObservationId() string {
+	if x != nil {
+		return x.PreviousObservationId
+	}
+	return ""
+}
+
 // ScalingCommand is issued by the Zone Controller to an Infra Controller.
 type ScalingCommand struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
@@ -451,14 +619,16 @@ type ScalingCommand struct {
 	// Optional command expiration timestamp in epoch seconds (0 = no deadline).
 	DeadlineS float64 `protobuf:"fixed64,7,opt,name=deadline_s,json=deadlineS,proto3" json:"deadline_s,omitempty"`
 	// Number of nodes to scale in this command (<= 1 defaults to 1).
-	Count         int32 `protobuf:"varint,8,opt,name=count,proto3" json:"count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Count int32 `protobuf:"varint,8,opt,name=count,proto3" json:"count,omitempty"`
+	// Opt in to per-ring optimistic concurrency, including version zero.
+	CheckStateVersion bool `protobuf:"varint,9,opt,name=check_state_version,json=checkStateVersion,proto3" json:"check_state_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ScalingCommand) Reset() {
 	*x = ScalingCommand{}
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[2]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -470,7 +640,7 @@ func (x *ScalingCommand) String() string {
 func (*ScalingCommand) ProtoMessage() {}
 
 func (x *ScalingCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[2]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -483,7 +653,7 @@ func (x *ScalingCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScalingCommand.ProtoReflect.Descriptor instead.
 func (*ScalingCommand) Descriptor() ([]byte, []int) {
-	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{2}
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ScalingCommand) GetCommandId() string {
@@ -542,21 +712,32 @@ func (x *ScalingCommand) GetCount() int32 {
 	return 0
 }
 
+func (x *ScalingCommand) GetCheckStateVersion() bool {
+	if x != nil {
+		return x.CheckStateVersion
+	}
+	return false
+}
+
 // ScalingResult is the receipt or terminal outcome of a ScalingCommand.
 type ScalingResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Command       *ScalingCommand        `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
-	Outcome       CommandOutcome         `protobuf:"varint,2,opt,name=outcome,proto3,enum=infrascaler.v1.CommandOutcome" json:"outcome,omitempty"`
-	Reason        *string                `protobuf:"bytes,3,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
-	NodeName      *string                `protobuf:"bytes,4,opt,name=node_name,json=nodeName,proto3,oneof" json:"node_name,omitempty"`
-	CompletedAtS  *float64               `protobuf:"fixed64,5,opt,name=completed_at_s,json=completedAtS,proto3,oneof" json:"completed_at_s,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Command      *ScalingCommand        `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
+	Outcome      CommandOutcome         `protobuf:"varint,2,opt,name=outcome,proto3,enum=infrascaler.v1.CommandOutcome" json:"outcome,omitempty"`
+	Reason       *string                `protobuf:"bytes,3,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
+	NodeName     *string                `protobuf:"bytes,4,opt,name=node_name,json=nodeName,proto3,oneof" json:"node_name,omitempty"`
+	CompletedAtS *float64               `protobuf:"fixed64,5,opt,name=completed_at_s,json=completedAtS,proto3,oneof" json:"completed_at_s,omitempty"`
+	// Terminal batches can succeed for only a subset of the requested nodes.
+	Scheduled     *int32 `protobuf:"varint,6,opt,name=scheduled,proto3,oneof" json:"scheduled,omitempty"`
+	Succeeded     *int32 `protobuf:"varint,7,opt,name=succeeded,proto3,oneof" json:"succeeded,omitempty"`
+	Failed        *int32 `protobuf:"varint,8,opt,name=failed,proto3,oneof" json:"failed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ScalingResult) Reset() {
 	*x = ScalingResult{}
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[3]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -568,7 +749,7 @@ func (x *ScalingResult) String() string {
 func (*ScalingResult) ProtoMessage() {}
 
 func (x *ScalingResult) ProtoReflect() protoreflect.Message {
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[3]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -581,7 +762,7 @@ func (x *ScalingResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScalingResult.ProtoReflect.Descriptor instead.
 func (*ScalingResult) Descriptor() ([]byte, []int) {
-	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{3}
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ScalingResult) GetCommand() *ScalingCommand {
@@ -619,6 +800,27 @@ func (x *ScalingResult) GetCompletedAtS() float64 {
 	return 0
 }
 
+func (x *ScalingResult) GetScheduled() int32 {
+	if x != nil && x.Scheduled != nil {
+		return *x.Scheduled
+	}
+	return 0
+}
+
+func (x *ScalingResult) GetSucceeded() int32 {
+	if x != nil && x.Succeeded != nil {
+		return *x.Succeeded
+	}
+	return 0
+}
+
+func (x *ScalingResult) GetFailed() int32 {
+	if x != nil && x.Failed != nil {
+		return *x.Failed
+	}
+	return 0
+}
+
 // GetCommandStatusRequest reconciles a previously submitted command_id (e.g. after timeout).
 type GetCommandStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -629,7 +831,7 @@ type GetCommandStatusRequest struct {
 
 func (x *GetCommandStatusRequest) Reset() {
 	*x = GetCommandStatusRequest{}
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[4]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -641,7 +843,7 @@ func (x *GetCommandStatusRequest) String() string {
 func (*GetCommandStatusRequest) ProtoMessage() {}
 
 func (x *GetCommandStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[4]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -654,7 +856,7 @@ func (x *GetCommandStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCommandStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetCommandStatusRequest) Descriptor() ([]byte, []int) {
-	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{4}
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetCommandStatusRequest) GetCommandId() string {
@@ -673,7 +875,7 @@ type WakeRingRequest struct {
 
 func (x *WakeRingRequest) Reset() {
 	*x = WakeRingRequest{}
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -685,7 +887,7 @@ func (x *WakeRingRequest) String() string {
 func (*WakeRingRequest) ProtoMessage() {}
 
 func (x *WakeRingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_infrascaler_v1_scaling_proto_msgTypes[5]
+	mi := &file_infrascaler_v1_scaling_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -698,7 +900,7 @@ func (x *WakeRingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WakeRingRequest.ProtoReflect.Descriptor instead.
 func (*WakeRingRequest) Descriptor() ([]byte, []int) {
-	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{5}
+	return file_infrascaler_v1_scaling_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *WakeRingRequest) GetRingId() string {
@@ -712,10 +914,12 @@ var File_infrascaler_v1_scaling_proto protoreflect.FileDescriptor
 
 const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\n" +
-	"\x1cinfrascaler/v1/scaling.proto\x12\x0einfrascaler.v1\"T\n" +
+	"\x1cinfrascaler/v1/scaling.proto\x12\x0einfrascaler.v1\"{\n" +
 	"\x12ObserveRingRequest\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12%\n" +
-	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\"\xa2\b\n" +
+	"\x0ereset_interval\x18\x02 \x01(\bR\rresetInterval\x12%\n" +
+	"\x0eobservation_id\x18\x03 \x01(\tR\robservationId\"\xdb\n" +
+	"\n" +
 	"\x0fRingObservation\x12\x17\n" +
 	"\aring_id\x18\x01 \x01(\tR\x06ringId\x12\x1f\n" +
 	"\vtimestamp_s\x18\x02 \x01(\x01R\n" +
@@ -745,7 +949,27 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\x12pending_operations\x18\x16 \x01(\x05R\x11pendingOperations\x12,\n" +
 	"\x12mab_selected_share\x18\x17 \x01(\x01R\x10mabSelectedShare\x12*\n" +
 	"\x11mab_fallback_rate\x18\x18 \x01(\x01R\x0fmabFallbackRate\x12/\n" +
-	"\x14mab_fallback_in_rate\x18\x19 \x01(\x01R\x11mabFallbackInRate\"\x9e\x02\n" +
+	"\x14mab_fallback_in_rate\x18\x19 \x01(\x01R\x11mabFallbackInRate\x12<\n" +
+	"\aquality\x18\x1a \x01(\v2\".infrascaler.v1.ObservationQualityR\aquality\x122\n" +
+	"\x13max_scale_out_count\x18\x1b \x01(\x05H\x00R\x10maxScaleOutCount\x88\x01\x01\x120\n" +
+	"\x12max_scale_in_count\x18\x1c \x01(\x05H\x01R\x0fmaxScaleInCount\x88\x01\x01\x12$\n" +
+	"\x0elb_instance_id\x18\x1d \x01(\tR\flbInstanceId\x12>\n" +
+	"\x1bunassigned_rejections_total\x18\x1e \x01(\x03R\x19unassignedRejectionsTotalB\x16\n" +
+	"\x14_max_scale_out_countB\x15\n" +
+	"\x13_max_scale_in_count\"\x95\x03\n" +
+	"\x12ObservationQuality\x12!\n" +
+	"\fdiscovery_ok\x18\x01 \x01(\bR\vdiscoveryOk\x12-\n" +
+	"\x12traffic_configured\x18\x02 \x01(\bR\x11trafficConfigured\x12\x1d\n" +
+	"\n" +
+	"traffic_ok\x18\x03 \x01(\bR\ttrafficOk\x12\x1b\n" +
+	"\tenergy_ok\x18\x04 \x01(\bR\benergyOk\x12\x17\n" +
+	"\acost_ok\x18\x05 \x01(\bR\x06costOk\x12)\n" +
+	"\x10expected_workers\x18\x06 \x01(\x05R\x0fexpectedWorkers\x12'\n" +
+	"\x0fsampled_workers\x18\a \x01(\x05R\x0esampledWorkers\x12%\n" +
+	"\x0ewindow_seconds\x18\b \x01(\x01R\rwindowSeconds\x12%\n" +
+	"\x0eobservation_id\x18\t \x01(\tR\robservationId\x126\n" +
+	"\x17previous_observation_id\x18\n" +
+	" \x01(\tR\x15previousObservationId\"\xce\x02\n" +
 	"\x0eScalingCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1f\n" +
@@ -757,17 +981,26 @@ const file_infrascaler_v1_scaling_proto_rawDesc = "" +
 	"\vissued_at_s\x18\x06 \x01(\x01R\tissuedAtS\x12\x1d\n" +
 	"\n" +
 	"deadline_s\x18\a \x01(\x01R\tdeadlineS\x12\x14\n" +
-	"\x05count\x18\b \x01(\x05R\x05count\"\x99\x02\n" +
+	"\x05count\x18\b \x01(\x05R\x05count\x12.\n" +
+	"\x13check_state_version\x18\t \x01(\bR\x11checkStateVersion\"\xa3\x03\n" +
 	"\rScalingResult\x128\n" +
 	"\acommand\x18\x01 \x01(\v2\x1e.infrascaler.v1.ScalingCommandR\acommand\x128\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2\x1e.infrascaler.v1.CommandOutcomeR\aoutcome\x12\x1b\n" +
 	"\x06reason\x18\x03 \x01(\tH\x00R\x06reason\x88\x01\x01\x12 \n" +
 	"\tnode_name\x18\x04 \x01(\tH\x01R\bnodeName\x88\x01\x01\x12)\n" +
-	"\x0ecompleted_at_s\x18\x05 \x01(\x01H\x02R\fcompletedAtS\x88\x01\x01B\t\n" +
+	"\x0ecompleted_at_s\x18\x05 \x01(\x01H\x02R\fcompletedAtS\x88\x01\x01\x12!\n" +
+	"\tscheduled\x18\x06 \x01(\x05H\x03R\tscheduled\x88\x01\x01\x12!\n" +
+	"\tsucceeded\x18\a \x01(\x05H\x04R\tsucceeded\x88\x01\x01\x12\x1b\n" +
+	"\x06failed\x18\b \x01(\x05H\x05R\x06failed\x88\x01\x01B\t\n" +
 	"\a_reasonB\f\n" +
 	"\n" +
 	"_node_nameB\x11\n" +
-	"\x0f_completed_at_s\"8\n" +
+	"\x0f_completed_at_sB\f\n" +
+	"\n" +
+	"_scheduledB\f\n" +
+	"\n" +
+	"_succeededB\t\n" +
+	"\a_failed\"8\n" +
 	"\x17GetCommandStatusRequest\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\"*\n" +
@@ -804,34 +1037,36 @@ func file_infrascaler_v1_scaling_proto_rawDescGZIP() []byte {
 }
 
 var file_infrascaler_v1_scaling_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_infrascaler_v1_scaling_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_infrascaler_v1_scaling_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_infrascaler_v1_scaling_proto_goTypes = []any{
 	(ScalingActionKind)(0),          // 0: infrascaler.v1.ScalingActionKind
 	(CommandOutcome)(0),             // 1: infrascaler.v1.CommandOutcome
 	(*ObserveRingRequest)(nil),      // 2: infrascaler.v1.ObserveRingRequest
 	(*RingObservation)(nil),         // 3: infrascaler.v1.RingObservation
-	(*ScalingCommand)(nil),          // 4: infrascaler.v1.ScalingCommand
-	(*ScalingResult)(nil),           // 5: infrascaler.v1.ScalingResult
-	(*GetCommandStatusRequest)(nil), // 6: infrascaler.v1.GetCommandStatusRequest
-	(*WakeRingRequest)(nil),         // 7: infrascaler.v1.WakeRingRequest
+	(*ObservationQuality)(nil),      // 4: infrascaler.v1.ObservationQuality
+	(*ScalingCommand)(nil),          // 5: infrascaler.v1.ScalingCommand
+	(*ScalingResult)(nil),           // 6: infrascaler.v1.ScalingResult
+	(*GetCommandStatusRequest)(nil), // 7: infrascaler.v1.GetCommandStatusRequest
+	(*WakeRingRequest)(nil),         // 8: infrascaler.v1.WakeRingRequest
 }
 var file_infrascaler_v1_scaling_proto_depIdxs = []int32{
-	0, // 0: infrascaler.v1.ScalingCommand.action:type_name -> infrascaler.v1.ScalingActionKind
-	4, // 1: infrascaler.v1.ScalingResult.command:type_name -> infrascaler.v1.ScalingCommand
-	1, // 2: infrascaler.v1.ScalingResult.outcome:type_name -> infrascaler.v1.CommandOutcome
-	2, // 3: infrascaler.v1.InfraControllerService.ObserveRing:input_type -> infrascaler.v1.ObserveRingRequest
-	4, // 4: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:input_type -> infrascaler.v1.ScalingCommand
-	6, // 5: infrascaler.v1.InfraControllerService.GetCommandStatus:input_type -> infrascaler.v1.GetCommandStatusRequest
-	7, // 6: infrascaler.v1.InfraControllerService.WakeRing:input_type -> infrascaler.v1.WakeRingRequest
-	3, // 7: infrascaler.v1.InfraControllerService.ObserveRing:output_type -> infrascaler.v1.RingObservation
-	5, // 8: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:output_type -> infrascaler.v1.ScalingResult
-	5, // 9: infrascaler.v1.InfraControllerService.GetCommandStatus:output_type -> infrascaler.v1.ScalingResult
-	5, // 10: infrascaler.v1.InfraControllerService.WakeRing:output_type -> infrascaler.v1.ScalingResult
-	7, // [7:11] is the sub-list for method output_type
-	3, // [3:7] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 0: infrascaler.v1.RingObservation.quality:type_name -> infrascaler.v1.ObservationQuality
+	0, // 1: infrascaler.v1.ScalingCommand.action:type_name -> infrascaler.v1.ScalingActionKind
+	5, // 2: infrascaler.v1.ScalingResult.command:type_name -> infrascaler.v1.ScalingCommand
+	1, // 3: infrascaler.v1.ScalingResult.outcome:type_name -> infrascaler.v1.CommandOutcome
+	2, // 4: infrascaler.v1.InfraControllerService.ObserveRing:input_type -> infrascaler.v1.ObserveRingRequest
+	5, // 5: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:input_type -> infrascaler.v1.ScalingCommand
+	7, // 6: infrascaler.v1.InfraControllerService.GetCommandStatus:input_type -> infrascaler.v1.GetCommandStatusRequest
+	8, // 7: infrascaler.v1.InfraControllerService.WakeRing:input_type -> infrascaler.v1.WakeRingRequest
+	3, // 8: infrascaler.v1.InfraControllerService.ObserveRing:output_type -> infrascaler.v1.RingObservation
+	6, // 9: infrascaler.v1.InfraControllerService.ExecuteScalingCommand:output_type -> infrascaler.v1.ScalingResult
+	6, // 10: infrascaler.v1.InfraControllerService.GetCommandStatus:output_type -> infrascaler.v1.ScalingResult
+	6, // 11: infrascaler.v1.InfraControllerService.WakeRing:output_type -> infrascaler.v1.ScalingResult
+	8, // [8:12] is the sub-list for method output_type
+	4, // [4:8] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_infrascaler_v1_scaling_proto_init() }
@@ -839,14 +1074,15 @@ func file_infrascaler_v1_scaling_proto_init() {
 	if File_infrascaler_v1_scaling_proto != nil {
 		return
 	}
-	file_infrascaler_v1_scaling_proto_msgTypes[3].OneofWrappers = []any{}
+	file_infrascaler_v1_scaling_proto_msgTypes[1].OneofWrappers = []any{}
+	file_infrascaler_v1_scaling_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_infrascaler_v1_scaling_proto_rawDesc), len(file_infrascaler_v1_scaling_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -13,6 +13,7 @@ type Kind string
 const (
 	Worker Kind = "workers"
 	LB     Kind = "load-balancers"
+	ZC     Kind = "zone-controllers"
 	IC     Kind = "controllers"
 )
 

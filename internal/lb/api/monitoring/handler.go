@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/lithammer/shortuuid"
 	"github.com/serverledge-faas/serverledge/internal/lb/routing"
 	"github.com/serverledge-faas/serverledge/internal/lb/routing/policy"
 	"github.com/serverledge-faas/serverledge/internal/node"
@@ -16,10 +15,7 @@ import (
 
 const Path = "/monitoring"
 
-var (
-	startedAt  = time.Now().UTC()
-	instanceID = shortuuid.New()
-)
+var startedAt = time.Now().UTC()
 
 // The live view never reads or resets the IC's per-ring control windows.
 func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
@@ -32,7 +28,7 @@ func Handler(b routing.Balancer, region string, aware bool) echo.HandlerFunc {
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return c.JSON(http.StatusOK, contract.Snapshot{
 			SchemaVersion:     1,
-			InstanceID:        instanceID,
+			InstanceID:        lbstats.InstanceID,
 			NodeID:            node.LocalNode.Key,
 			Area:              region,
 			StartedAt:         startedAt,

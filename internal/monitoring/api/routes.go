@@ -58,7 +58,7 @@ func Routes(ctx context.Context, e *echo.Echo, s *store.Store) {
 	g.GET("/history", func(c echo.Context) error { return c.JSON(200, s.View().History) })
 	g.GET("/topology", func(c echo.Context) error { return c.JSON(200, s.View().Components) })
 	g.GET("/activity", func(c echo.Context) error { return c.JSON(200, s.View().Events) })
-	for _, kind := range []model.Kind{model.Worker, model.LB, model.IC} {
+	for _, kind := range []model.Kind{model.Worker, model.LB, model.IC, model.ZC} {
 		path := "/" + string(kind)
 		g.GET(path, func(c echo.Context) error {
 			rows := []model.Component{}

@@ -97,7 +97,7 @@ func isInfraControllerKey(baseDir, key string) bool {
 func isSystemComponentKey(baseDir, key string) bool {
 	isLb := isLoadBalancerKey(baseDir, key)
 	isIc := isInfraControllerKey(baseDir, key)
-	return isLb || isIc
+	return isLb || isIc || strings.HasPrefix(key, path.Join(baseDir, "__zc")+"/")
 }
 
 func isWorkerNodeKey(baseDir, key string) bool {

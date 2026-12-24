@@ -247,6 +247,9 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	// Allow the new node to register in etcd and verify cmd1 reaches COMPLETED.
 	close(releaseBoot)
 	doneRes := waitForInfraCommandOutcome(t, client, "ROME-cmd-1", infrascalerv1.CommandOutcome_COMMAND_OUTCOME_COMPLETED, 2*time.Second)
+	if doneRes.GetScheduled() != 1 || doneRes.GetSucceeded() != 1 || doneRes.GetFailed() != 0 {
+		t.Fatalf("unexpected batch counts: %v", doneRes)
+	}
 	if doneRes.CompletedAtS == nil || *doneRes.CompletedAtS <= 0 {
 		t.Fatalf("expected completed_at_s to be set, got %+v", doneRes)
 	}
@@ -257,6 +260,13 @@ func TestInfraControllerScaleOutIdempotencyAndQuota(t *testing.T) {
 	obsAfter, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "arm64"})
 	if err != nil {
 		t.Fatalf("ObserveRing after boot failed: %v", err)
+	}
+	stale, err := client.ExecuteScalingCommand(context.Background(), &infrascalerv1.ScalingCommand{
+		CommandId: "stale", RingId: "arm64", Action: infrascalerv1.ScalingActionKind_SCALING_ACTION_KIND_SCALE_IN,
+		CheckStateVersion: true, StateVersion: obsMid.StateVersion,
+	})
+	if err != nil || stale.GetReason() != "stale state version" {
+		t.Fatalf("expected stale rejection: %v %v", stale, err)
 	}
 	if obsAfter.ReadyNodes != 2 || obsAfter.ProvisioningNodes != 0 || obsAfter.RemainingQuota != 0 {
 		t.Fatalf("unexpected post-boot observation: ready=%d prov=%d quota=%d",
@@ -391,10 +401,17 @@ func TestInfraControllerScaleInDeterministicSelectionAndDrain(t *testing.T) {
 	// ObserveRing populates node utilization (needed for lowest-load selection) and fetches LB telemetry.
 	obs, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{
 		RingId:        "amd64",
-		ResetInterval: true,
+		ResetInterval: true, ObservationId: "interval-1",
 	})
 	if err != nil {
 		t.Fatalf("ObserveRing failed: %v", err)
+	}
+	if obs.GetMaxScaleInCount() != 1 || obs.GetMaxScaleOutCount() != 1 || !obs.GetQuality().GetTrafficOk() {
+		t.Fatalf("unexpected ring limits or quality: %v", obs)
+	}
+	again, err := client.ObserveRing(context.Background(), &infrascalerv1.ObserveRingRequest{RingId: "amd64", ResetInterval: true, ObservationId: "interval-1"})
+	if err != nil || again.TimestampS != obs.TimestampS {
+		t.Fatalf("reset was repeated: %v %v", again, err)
 	}
 	if !lbResetSeen.Load() {
 		t.Fatal("expected ObserveRing(reset_interval=true) to pass reset=true to LB telemetry")

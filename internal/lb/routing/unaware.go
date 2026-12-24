@@ -90,6 +90,20 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		topology.NodeMetrics.Reserve(candidate.Name, fun.MemoryMB, fun.CPUDemand, -fun.CPUDemand)
 		proxy.Forward(c, topology.GetTargetMachineTag(candidate), "all", candidate.Name, 0)
 	} else {
+		var tags []string
+		for _, target := range b.hashRing.GetAllTargets() {
+			if !fun.SupportsArch(topology.GetTargetArch(target)) {
+				continue
+			}
+			tag := topology.GetTargetMachineTag(target)
+			if len(tags) == 0 || tags[0] != tag {
+				tags = append(tags, tag)
+			}
+			if len(tags) == 2 {
+				break
+			}
+		}
+		recordUnrouted(tags)
 		lbstats.Counters.NoCandidate.Add(1)
 	}
 	return candidate

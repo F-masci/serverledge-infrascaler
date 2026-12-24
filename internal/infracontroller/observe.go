@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	infrascalerv1 "github.com/serverledge-faas/serverledge/internal/proto/infrascaler/v1"
 	icstats "github.com/serverledge-faas/serverledge/internal/stats/infracontroller"
 	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
+	"google.golang.org/protobuf/proto"
 )
 
 // ObserveRing collects a complete RingObservation for this controller's pool by combining:
@@ -30,6 +32,17 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		resetInterval = req.ResetInterval
 	}
 
+	// Serialize interval boundaries separately from lifecycle transitions.
+	c.observeMu.Lock()
+	defer c.observeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	id := req.GetObservationId()
+	if resetInterval && id != "" && c.lastObservation.GetQuality().GetObservationId() == id {
+		return proto.Clone(c.lastObservation).(*infrascalerv1.RingObservation), nil
+	}
+
 	// Refresh known node endpoints from discovery without holding the controller mutex during I/O.
 	discoveryErr := c.SyncNodes(ctx)
 	if err := discoveryErr; err != nil {
@@ -37,7 +50,7 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	}
 
 	// Snapshot the list of READY node URLs to poll outside the lock.
-	readyTargets := c.snapshotReadyTargets()
+	readyTargets, startVersion := c.snapshotReadyTargets()
 
 	// Poll /status on each READY node to refresh CPU, memory, and in-flight counts.
 	type nodeSample struct {
@@ -140,6 +153,10 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 	canScaleIn := c.canScaleInLocked()
 	cooldownReady := c.cooldownReadyLocked(now)
 	stateVersion := c.stateVersion
+	maxOut, maxIn, pending := c.batchLimitsLocked(readyCount, remainingQuota)
+	if !cooldownReady {
+		maxOut, maxIn = 0, 0
+	}
 	c.mu.Unlock()
 
 	// Delegate per-node electrical energy and monetary cost reading/integration outside the lock
@@ -190,7 +207,22 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		"duration", time.Since(startedAt),
 	)
 
-	return &infrascalerv1.RingObservation{
+	quality := &infrascalerv1.ObservationQuality{
+		DiscoveryOk:           discoveryErr == nil && startVersion == stateVersion,
+		TrafficConfigured:     c.cfg.LBBaseURL != "",
+		TrafficOk:             lbOK,
+		EnergyOk:              energyOK,
+		CostOk:                err == nil,
+		ExpectedWorkers:       int32(len(readyTargets)),
+		SampledWorkers:        int32(len(samples)),
+		ObservationId:         id,
+		PreviousObservationId: c.lastObservation.GetQuality().GetObservationId(),
+	}
+	if !c.lastReset.IsZero() {
+		quality.WindowSeconds = now.Sub(c.lastReset).Seconds()
+	}
+	obs := &infrascalerv1.RingObservation{
+		Quality:                quality,
 		RingId:                 c.cfg.RingID,
 		TimestampS:             float64(now.UnixNano()) / 1e9,
 		StateVersion:           stateVersion,
@@ -215,12 +247,23 @@ func (c *Controller) ObserveRing(ctx context.Context, req *infrascalerv1.Observe
 		IntervalAllocationCost: allocCost,
 		CanScaleOut:            canScaleOut && cooldownReady,
 		CanScaleIn:             canScaleIn && cooldownReady,
-		PendingOperations:      int32(provisioningCount + drainingCount),
-	}, nil
+		PendingOperations:      int32(pending),
+		MaxScaleOutCount:       proto.Int32(int32(maxOut)),
+		MaxScaleInCount:        proto.Int32(int32(maxIn)),
+	}
+	if lbSnap.Zone != nil {
+		obs.LbInstanceId = lbSnap.Zone.InstanceID
+		obs.UnassignedRejectionsTotal = lbSnap.Zone.UnassignedRejections
+	}
+	if resetInterval {
+		c.lastReset = now
+		c.lastObservation = proto.Clone(obs).(*infrascalerv1.RingObservation)
+	}
+	return obs, nil
 }
 
 // snapshotReadyTargets returns a copy of NodeRefs for all nodes currently in READY state.
-func (c *Controller) snapshotReadyTargets() []provider.NodeRef {
+func (c *Controller) snapshotReadyTargets() ([]provider.NodeRef, int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -230,7 +273,7 @@ func (c *Controller) snapshotReadyTargets() []provider.NodeRef {
 			targets = append(targets, n.Ref)
 		}
 	}
-	return targets
+	return targets, c.stateVersion
 }
 
 // fetchLBTelemetry calls GET <LBBaseURL>/telemetry/rings/<ringID>?reset=<reset> on the Load Balancer.
@@ -256,4 +299,32 @@ func (c *Controller) fetchLBTelemetry(ctx context.Context, reset bool) (lbteleme
 		return lbtelemetry.RingTelemetrySnapshot{}, err
 	}
 	return snap, nil
+}
+
+// batchLimitsLocked converts weighted capacity into physical action limits.
+// Removing the lightest nodes first gives an upper bound independent of the selector.
+func (c *Controller) batchLimitsLocked(ready, quota int) (out, in, pending int) {
+	out = quota / c.cfg.Flavors[0].Weight
+	weights := make([]int, 0, len(c.nodes))
+	for _, n := range c.nodes {
+		switch n.State {
+		case NodeStateReady:
+			weights = append(weights, n.Flavor.Weight)
+		case NodeStateStandby:
+			if c.standbyProvider != nil {
+				out++
+			}
+		case NodeStateProvisioning, NodeStateDraining:
+			pending++
+		}
+	}
+	sort.Ints(weights)
+	for _, w := range weights {
+		ready -= w
+		if ready < c.cfg.MinNodes {
+			break
+		}
+		in++
+	}
+	return out, in, pending
 }

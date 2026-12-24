@@ -6,6 +6,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
+	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
 
 const (
@@ -26,6 +27,9 @@ func RegisterTelemetryRoutes(e *echo.Echo) {
 	if e == nil {
 		return
 	}
+	e.GET("/telemetry/zone", func(c echo.Context) error {
+		return c.JSON(http.StatusOK, zoneCounters())
+	})
 	e.GET(TelemetryRingsPath, handleGetAllRingTelemetry)
 	e.GET(TelemetryRingByID, handleGetRingTelemetry)
 }
@@ -46,5 +50,11 @@ func handleGetRingTelemetry(c echo.Context) error {
 		return c.String(http.StatusBadRequest, "ring parameter is required")
 	}
 	reset := parseResetQueryParam(c)
-	return c.JSON(http.StatusOK, lbstats.RingTelemetry.SnapshotRing(ringID, reset))
+	snap := lbstats.RingTelemetry.SnapshotRing(ringID, reset)
+	snap.Zone = zoneCounters()
+	return c.JSON(http.StatusOK, snap)
+}
+
+func zoneCounters() *lbtelemetry.ZoneCounters {
+	return &lbtelemetry.ZoneCounters{InstanceID: lbstats.InstanceID, UnassignedRejections: lbstats.RingTelemetry.UnassignedRejections.Load()}
 }

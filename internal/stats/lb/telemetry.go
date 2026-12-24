@@ -2,8 +2,10 @@ package lb
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/lithammer/shortuuid"
 	lbtelemetry "github.com/serverledge-faas/serverledge/internal/telemetry/lb"
 )
 
@@ -91,9 +93,10 @@ func (s *ringTelemetryState) snapshot(ringID string, now time.Time, reset bool) 
 // RingTelemetryTracker maintains per-ring arrivals, in-flight backlog,
 // observed completion latency costs, cold-start rate, and rejections for the load balancer.
 type RingTelemetryTracker struct {
-	mu      sync.Mutex
-	nextSeq uint64
-	rings   map[string]*ringTelemetryState
+	UnassignedRejections atomic.Int64
+	mu                   sync.Mutex
+	nextSeq              uint64
+	rings                map[string]*ringTelemetryState
 }
 
 // NewRingTelemetryTracker creates a new per-ring telemetry tracker.
@@ -102,6 +105,9 @@ func NewRingTelemetryTracker() *RingTelemetryTracker {
 		rings: make(map[string]*ringTelemetryState),
 	}
 }
+
+// InstanceID identifies the same LB process in monitoring and scaling snapshots.
+var InstanceID = shortuuid.New()
 
 // RingTelemetry is the package-level tracker used by the running load balancer.
 var RingTelemetry = NewRingTelemetryTracker()
@@ -149,49 +155,55 @@ func (t *RingTelemetryTracker) StartRequest(ringID string) RingRequestHandle {
 	}
 }
 
-// FinishRequest marks a tracked request as completed and optionally counts it as rejected.
-func (t *RingTelemetryTracker) FinishRequest(handle RingRequestHandle, rejected bool) {
-	if handle.RingID == "" || handle.SeqID == 0 {
+// Transfer moves a held request to a fallback ring without counting a second arrival.
+func (t *RingTelemetryTracker) Transfer(handle RingRequestHandle, tag string) RingRequestHandle {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	source := t.rings[handle.RingID]
+	if source == nil {
+		return RingRequestHandle{}
+	}
+	if _, ok := source.inFlight[handle.SeqID]; !ok {
+		return RingRequestHandle{}
+	}
+	delete(source.inFlight, handle.SeqID)
+	t.getOrCreateLocked(tag, time.Now()).inFlight[handle.SeqID] = struct{}{}
+	handle.RingID = tag
+	return handle
+}
+
+// FinishRequest closes the handle and records its terminal outcome in the same window.
+// Async acknowledgements and missing execution reports have no observed cold-start sample.
+func (t *RingTelemetryTracker) FinishRequest(handle RingRequestHandle, result Result, penalty float64) {
+	if handle.SeqID == 0 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	state, ok := t.rings[handle.RingID]
-	if !ok {
+	state := t.rings[handle.RingID]
+	if state == nil {
 		return
 	}
 	if _, pending := state.inFlight[handle.SeqID]; !pending {
 		return
 	}
 	delete(state.inFlight, handle.SeqID)
-	if rejected {
+	switch result {
+	case Rejected, Failed:
 		state.intervalRejections++
-	}
-}
-
-// RecordCompletion records a successfully completed invocation on ringID, updating
-// cold-start rate and accumulating its observed completion latency cost (in seconds).
-func (t *RingTelemetryTracker) RecordCompletion(ringID string, coldStart bool, latencyCostS float64) {
-	if ringID == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	state := t.getOrCreateLocked(ringID, time.Now())
-	state.intervalInvocations++
-	if coldStart {
-		state.intervalColdStarts++
-	}
-	if latencyCostS > 0 {
-		state.intervalResponseTimeS += latencyCostS
+	case Cold, Warm:
+		state.intervalInvocations++
+		if result == Cold {
+			state.intervalColdStarts++
+		}
+		state.intervalResponseTimeS += max(0, penalty)
 	}
 }
 
 // RecordRejection records a request rejected at LB admission (before reaching a backend node).
 func (t *RingTelemetryTracker) RecordRejection(ringID string) {
 	if ringID == "" {
+		t.UnassignedRejections.Add(1)
 		return
 	}
 
@@ -295,6 +307,7 @@ func (t *RingTelemetryTracker) SnapshotAll(reset bool) lbtelemetry.ZoneTelemetry
 func (t *RingTelemetryTracker) Reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.UnassignedRejections.Store(0)
 	t.nextSeq = 0
 	t.rings = make(map[string]*ringTelemetryState)
 }
