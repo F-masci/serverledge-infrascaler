@@ -187,7 +187,7 @@ func (c *Controller) expireStandbyNode(nodeName string) {
 
 	defer c.wg.Done()
 
-	termCtx, termCancel := context.WithTimeout(c.bgCtx, 30*time.Second)
+	termCtx, termCancel := context.WithTimeout(c.bgCtx, c.cfg.TerminationTimeout)
 	begin := time.Now()
 	err := c.provider.TerminateNode(termCtx, ref)
 	c.recordStage("terminate", begin, err)
@@ -224,7 +224,7 @@ func (c *Controller) runTerminateNode(cmd *infrascalerv1.ScalingCommand, ref pro
 // terminateDrainedNode terminates an already drained node, retires its meters, and releases its quota.
 func (c *Controller) terminateDrainedNode(cmd *infrascalerv1.ScalingCommand, ref provider.NodeRef) {
 	startedAt := time.Now()
-	termCtx, termCancel := context.WithTimeout(c.bgCtx, 30*time.Second)
+	termCtx, termCancel := context.WithTimeout(c.bgCtx, c.cfg.TerminationTimeout)
 	defer termCancel()
 	if err := c.provider.TerminateNode(termCtx, ref); err != nil {
 		c.mu.Lock()

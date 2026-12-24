@@ -158,6 +158,9 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	providerStart := time.Now()
 	ref, err := c.provider.ProvisionNode(bootCtx, spec)
 	if err != nil {
+		if ref.ProviderID != "" {
+			c.cleanupFailedBoot(ref)
+		}
 		c.logger.Error("scale-out provision failed", "cmd_id", cmd.CommandId, "node", nodeName, "err", err)
 		c.removeNodeAndMarkFailed(cmd.CommandId, nodeName, fmt.Sprintf("provision failed: %v", err))
 		return
@@ -188,9 +191,7 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	apiURL, err := c.waitForNodeRegistration(bootCtx, nodeName)
 	if err != nil {
 		c.logger.Error("scale-out boot timeout/error", "cmd_id", cmd.CommandId, "node", nodeName, "elapsed", time.Since(startedAt), "err", err)
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = c.provider.TerminateNode(cleanupCtx, ref)
-		cleanupCancel()
+		c.cleanupFailedBoot(ref)
 		c.removeNodeAndMarkFailed(cmd.CommandId, nodeName, fmt.Sprintf("node did not become ready: %v", err))
 		return
 	}
@@ -206,6 +207,15 @@ func (c *Controller) runScaleOut(cmd *infrascalerv1.ScalingCommand, nodeName str
 	)
 }
 
+// cleanupFailedBoot gives the provider a fresh deadline after the boot context expired.
+func (c *Controller) cleanupFailedBoot(ref provider.NodeRef) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.TerminationTimeout)
+	defer cancel()
+	if err := c.provider.TerminateNode(ctx, ref); err != nil {
+		c.logger.Error("failed to release worker after boot failure", "node", ref.NodeName, "provider_id", ref.ProviderID, "err", err)
+	}
+}
+
 // runResumeNode executes the fast-resume workflow for a STANDBY node.
 func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provider.NodeRef) {
 	defer c.wg.Done()
@@ -219,9 +229,7 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 	c.logger.Debug("resuming standby node", "cmd_id", cmd.CommandId, "node", ref.NodeName, "provider_id", ref.ProviderID)
 	if err := c.standbyProvider.ResumeNode(bootCtx, ref); err != nil {
 		c.logger.Error("standby resume failed", "cmd_id", cmd.CommandId, "node", ref.NodeName, "err", err)
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = c.provider.TerminateNode(cleanupCtx, ref)
-		cleanupCancel()
+		c.cleanupFailedBoot(ref)
 		c.removeNodeAndMarkFailed(cmd.CommandId, ref.NodeName, fmt.Sprintf("resume failed: %v", err))
 		return
 	}
@@ -236,9 +244,7 @@ func (c *Controller) runResumeNode(cmd *infrascalerv1.ScalingCommand, ref provid
 	apiURL, err := c.waitForNodeRegistration(bootCtx, ref.NodeName)
 	if err != nil {
 		c.logger.Error("standby resume registration timeout/error", "cmd_id", cmd.CommandId, "node", ref.NodeName, "elapsed", time.Since(startedAt), "err", err)
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = c.provider.TerminateNode(cleanupCtx, ref)
-		cleanupCancel()
+		c.cleanupFailedBoot(ref)
 		c.removeNodeAndMarkFailed(cmd.CommandId, ref.NodeName, fmt.Sprintf("resumed node did not become ready: %v", err))
 		return
 	}

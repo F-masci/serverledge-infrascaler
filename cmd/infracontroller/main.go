@@ -28,7 +28,7 @@ import (
 	"google.golang.org/grpc"
 )
 
-// main parses CLI flags, initializes the per-ring Infra Controller and DockerNodeProvider,
+// main parses CLI flags, initializes the per-ring Infra Controller and the selected NodeProvider,
 // synchronizes initial ring membership from etcd, and serves InfraControllerService over gRPC.
 func main() {
 	var (
@@ -43,6 +43,7 @@ func main() {
 		maxNodes         int
 		bootTimeout      time.Duration
 		drainTimeout     time.Duration
+		termTimeout      time.Duration
 		cooldown         time.Duration
 		holdTimeout      time.Duration
 		nodeMemMB        int64
@@ -79,6 +80,7 @@ func main() {
 	flag.IntVar(&minNodes, "min-nodes", 1, "minimum number of ready nodes in the pool")
 	flag.IntVar(&maxNodes, "max-nodes", 4, "maximum acquirable node quota in the pool")
 	flag.DurationVar(&bootTimeout, "boot-timeout", 60*time.Second, "maximum wait for a provisioned node to register in etcd")
+	flag.DurationVar(&termTimeout, "termination-timeout", 30*time.Second, "maximum wait for provider deletion after drain or failed boot")
 	flag.DurationVar(&drainTimeout, "drain-timeout", 30*time.Second, "maximum wait for in-flight requests to drain during scale-in")
 	flag.DurationVar(&cooldown, "cooldown", 0, "minimum interval between consecutive scaling transitions")
 	flag.DurationVar(&holdTimeout, "hold-timeout", 0, "per-ring request holding timeout for scale-to-zero (0 = use LB default or disabled)")
@@ -273,6 +275,7 @@ func main() {
 		StandbyTimeout:      standbyTimeout,
 		BootTimeout:         bootTimeout,
 		DrainTimeout:        drainTimeout,
+		TerminationTimeout:  termTimeout,
 		Cooldown:            cooldown,
 		LBBaseURL:           lbURL,
 		EtcdAddress:         etcdAddr,

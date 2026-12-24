@@ -2,6 +2,7 @@ package provider
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 )
 
 const (
+	KindAWS         = "aws"
+	KindGCP         = "gcp"
 	KindDocker      = "docker"
 	KindFirecracker = "firecracker"
 	KindHost        = "host"
@@ -17,12 +20,15 @@ const (
 
 // Config centralizes provider selection and per-backend settings.
 type Config struct {
-	Kind        string
-	BaseAPIPort int
-	BaseUDPPort int
-	Docker      DockerProviderConfig
-	Firecracker FirecrackerProviderConfig
-	Host        HostProviderConfig
+	Kind                        string
+	BaseAPIPort                 int
+	BaseUDPPort                 int
+	Docker                      DockerProviderConfig
+	Firecracker                 FirecrackerProviderConfig
+	Host                        HostProviderConfig
+	Cloud                       CloudConfig
+	AWSRegion, AWSSecurityGroup string
+	GCPProject, GCPZone         string
 
 	dockerSecurityOpt string
 }
@@ -82,9 +88,32 @@ func DefaultHostConfig() HostProviderConfig {
 
 // RegisterFlags binds all provider selection and backend-specific flags to fs.
 func RegisterFlags(fs *flag.FlagSet, cfg *Config) {
-	fs.StringVar(&cfg.Kind, "provider", cfg.Kind, "node provider backend: docker | firecracker | host")
+	fs.StringVar(&cfg.Kind, "provider", cfg.Kind, "node provider backend: docker | firecracker | host | aws | gcp")
 	fs.IntVar(&cfg.BaseAPIPort, "base-api-port", cfg.BaseAPIPort, "starting HTTP API port for provisioned worker nodes (docker/host)")
 	fs.IntVar(&cfg.BaseUDPPort, "base-udp-port", cfg.BaseUDPPort, "starting UDP status port for provisioned worker nodes (docker/host)")
+
+	fs.StringVar(&cfg.Cloud.Cluster, "cloud-cluster", cfg.Cloud.Cluster, "stable deployment ID for VM ownership")
+	fs.StringVar(&cfg.Cloud.Image, "cloud-image", cfg.Cloud.Image, "EC2 AMI ID or GCE image resource path")
+	fs.StringVar(&cfg.Cloud.Subnet, "cloud-subnet", cfg.Cloud.Subnet, "EC2 subnet ID or GCE subnetwork resource path")
+	fs.StringVar(&cfg.Cloud.MachineType, "cloud-machine-type", cfg.Cloud.MachineType, "default EC2 instance type or GCE machine type")
+	fs.Func("cloud-flavor", "repeatable mapping flavor=machine-type", func(value string) error {
+		name, machine, ok := strings.Cut(value, "=")
+		if !ok || name == "" || machine == "" {
+			return errors.New("expected flavor=machine-type")
+		}
+		if cfg.Cloud.MachineTypes == nil {
+			cfg.Cloud.MachineTypes = make(map[string]string)
+		}
+		if _, ok := cfg.Cloud.MachineTypes[name]; ok {
+			return fmt.Errorf("duplicate cloud flavor %q", name)
+		}
+		cfg.Cloud.MachineTypes[name] = machine
+		return nil
+	})
+	fs.StringVar(&cfg.AWSRegion, "aws-region", cfg.AWSRegion, "AWS region")
+	fs.StringVar(&cfg.AWSSecurityGroup, "aws-security-group", cfg.AWSSecurityGroup, "EC2 worker security group ID")
+	fs.StringVar(&cfg.GCPProject, "gcp-project", cfg.GCPProject, "GCP project ID")
+	fs.StringVar(&cfg.GCPZone, "gcp-zone", cfg.GCPZone, "Compute Engine zone")
 
 	// Docker provider flags
 	fs.StringVar(&cfg.Docker.Image, "docker-image", cfg.Docker.Image, "Docker image used by DockerNodeProvider")
@@ -226,6 +255,14 @@ func (c Config) normalized() Config {
 func (c Config) Validate() error {
 	c = c.normalized()
 	switch c.Kind {
+	case KindAWS, KindGCP:
+		if c.Kind == KindAWS && (c.AWSRegion == "" || c.AWSSecurityGroup == "") {
+			return errors.New("aws-region and aws-security-group are required")
+		}
+		if c.Kind == KindGCP && (c.GCPProject == "" || c.GCPZone == "") {
+			return errors.New("gcp-project and gcp-zone are required")
+		}
+		return c.Cloud.validate()
 	case KindDocker:
 		return c.Docker.Validate()
 	case KindFirecracker:
@@ -233,7 +270,7 @@ func (c Config) Validate() error {
 	case KindHost:
 		return c.Host.Validate()
 	default:
-		return fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", c.Kind, KindDocker, KindFirecracker, KindHost)
+		return fmt.Errorf("unsupported provider %q (supported: %s, %s, %s, aws, gcp)", c.Kind, KindDocker, KindFirecracker, KindHost)
 	}
 }
 
@@ -244,6 +281,18 @@ func New(cfg Config) (NodeProvider, func() error, error) {
 		return nil, nil, err
 	}
 	switch cfg.Kind {
+	case KindAWS, KindGCP:
+		var p NodeProvider
+		var err error
+		if cfg.Kind == KindAWS {
+			p, err = NewAWSNodeProvider(context.Background(), cfg, nil)
+		} else {
+			p, err = NewGCPNodeProvider(context.Background(), cfg, nil)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return p, func() error { return nil }, nil
 	case KindDocker:
 		dp, err := NewDockerNodeProvider(cfg.Docker)
 		if err != nil {
@@ -263,6 +312,6 @@ func New(cfg Config) (NodeProvider, func() error, error) {
 		}
 		return hp, hp.Close, nil
 	default:
-		return nil, nil, fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", cfg.Kind, KindDocker, KindFirecracker, KindHost)
+		return nil, nil, fmt.Errorf("unsupported provider %q (supported: %s, %s, %s, aws, gcp)", cfg.Kind, KindDocker, KindFirecracker, KindHost)
 	}
 }

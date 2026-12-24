@@ -114,6 +114,7 @@ server:
 	$ bin/serverledge <config file>
 
 Further information about supported configuration options is available [here](./docs/configuration.md).
+For infrastructure-managed workers, see [AWS EC2 and Google Compute Engine node providers](./docs/cloud-providers.md).
 
 ### Example
 

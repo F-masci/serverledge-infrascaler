@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -163,7 +162,7 @@ func (p *HostNodeProvider) ProvisionNode(ctx context.Context, spec ProvisionSpec
 		p.mu.Unlock()
 	}
 
-	tomlCfg := buildHostWorkerTOML(p.cfg.APIHost, spec, apiPort, udpPort)
+	tomlCfg := workerTOML(p.cfg.APIHost, spec, apiPort, udpPort)
 	if err := os.WriteFile(configPath, []byte(tomlCfg), 0o600); err != nil {
 		cleanupOnErr(nil)
 		return NodeRef{}, fmt.Errorf("write config for %s: %w", spec.NodeName, err)
@@ -333,41 +332,6 @@ func (p *HostNodeProvider) TerminateNode(ctx context.Context, ref NodeRef) error
 	p.releaseSlotLocked(inst.slot)
 	p.mu.Unlock()
 	return nil
-}
-
-// buildHostWorkerTOML renders a complete Serverledge TOML config for a local host worker process.
-func buildHostWorkerTOML(apiHost string, spec ProvisionSpec, apiPort, udpPort int) string {
-	var b strings.Builder
-	if spec.EtcdAddress != "" {
-		fmt.Fprintf(&b, "etcd.address = %q\n", spec.EtcdAddress)
-	}
-	if apiHost != "" {
-		fmt.Fprintf(&b, "api.ip = %q\n", apiHost)
-	}
-	fmt.Fprintf(&b, "api.port = %d\n", apiPort)
-	fmt.Fprintf(&b, "registry.udp.port = %d\n", udpPort)
-	fmt.Fprintf(&b, "registry.area = %q\n", spec.Area)
-	fmt.Fprintf(&b, "registry.node.id = %q\n", spec.NodeName)
-	if spec.Arch != "" {
-		fmt.Fprintf(&b, "node.architecture = %q\n", spec.Arch)
-	}
-	fmt.Fprintf(&b, "node.machine_tag = %q\n", spec.RingID)
-	fmt.Fprintf(&b, "node.weight = %d\n", spec.Weight)
-	if spec.Flavor != "" {
-		fmt.Fprintf(&b, "node.flavor = %q\n", spec.Flavor)
-	}
-	fmt.Fprintf(&b, "scheduler.policy = \"default\"\n")
-	fmt.Fprintf(&b, "scheduler.queue.capacity = 2\n")
-	fmt.Fprintf(&b, "container.pool.memory = %d\n", spec.MemoryMB)
-	fmt.Fprintf(&b, "container.pool.cpus = %.2f\n", spec.CPUs)
-	fmt.Fprintf(&b, "container.expiration = 2\n")
-	fmt.Fprintf(&b, "janitor.interval = 1\n")
-	fmt.Fprintf(&b, "registry.monitoring.interval = 2\n")
-	fmt.Fprintf(&b, "registry.nearby.interval = 2\n")
-	fmt.Fprintf(&b, "metrics.enabled = false\n")
-	fmt.Fprintf(&b, "profiling.enabled = false\n")
-	fmt.Fprintf(&b, "factory.images.refresh = false\n")
-	return b.String()
 }
 
 func isTCPPortFree(port int) bool {

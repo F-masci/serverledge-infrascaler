@@ -50,6 +50,8 @@ type Config struct {
 	BootTimeout time.Duration
 	// DrainTimeout is the maximum wait for in-flight requests to finish during scale-in.
 	DrainTimeout time.Duration
+	// TerminationTimeout bounds provider deletion after drain and failed boot cleanup.
+	TerminationTimeout time.Duration
 	// DrainPollInterval controls how frequently the controller polls a draining node.
 	DrainPollInterval time.Duration
 	// Cooldown is the minimum time required between consecutive scaling transitions.
@@ -142,6 +144,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.BootTimeout <= 0 {
 		c.BootTimeout = defaultBootTimeout
+	}
+	if c.TerminationTimeout <= 0 {
+		c.TerminationTimeout = 30 * time.Second
 	}
 	if c.DrainTimeout <= 0 {
 		c.DrainTimeout = defaultDrainTimeout
