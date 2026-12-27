@@ -58,7 +58,7 @@ var profileCases = map[string][]string{
 		"TestGeneralLoadBalancerArchitectureMetadataWithoutTag",
 	},
 	"discovery": {"TestNearestNeighborsContainOnlyRegisteredNodes"},
-	"executor":  {"TestExecutorRetryPreservesRequestBody"},
+	"executor":  {"TestExecutorRetryPreservesRequestBody", "TestForcedColdScheduling"},
 }
 
 func getShell() string {

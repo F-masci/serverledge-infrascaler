@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/monitoring/api"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/collector"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/discovery"
+	"github.com/serverledge-faas/serverledge/internal/monitoring/model"
 	"github.com/serverledge-faas/serverledge/internal/monitoring/store"
 	web "github.com/serverledge-faas/serverledge/web/monitoring"
 	client "go.etcd.io/etcd/client/v3"
@@ -30,7 +32,9 @@ func main() {
 }
 
 // Validate the polling limits before opening etcd, the collector and the HTTP listener.
-func run() error {
+func run() (result error) {
+	record := flag.String("record", "", "new JSONL file for completed rounds")
+	runID := flag.String("run-id", "", "experiment identifier (defaults to monitor instance)")
 	area := flag.String("area", "ROME", "registry area")
 	endpoints := flag.String("etcd", "localhost:2379", "comma-separated etcd endpoints")
 	addr := flag.String("listen", "127.0.0.1:8080", "dashboard listen address")
@@ -82,8 +86,30 @@ func run() error {
 		Client:   h,
 		OnRound:  db.Publish,
 	}
+	var writeErr error
+	if *record != "" {
+		file, err := os.OpenFile(*record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, writeErr, file.Close()) }()
+		encoder := json.NewEncoder(file)
+		pool.OnRound = func(at time.Time, round model.Round) {
+			frame := db.PublishFrame(at, round, *runID)
+			if frame.Run == "" {
+				frame.Run = frame.Instance
+			}
+			if err := encoder.Encode(frame); err != nil {
+				writeErr = fmt.Errorf("record monitoring round: %w", err)
+				stop()
+			}
+		}
+		logger.Info("recording monitoring rounds", "path", *record)
+	}
 	go reg.Run(ctx, db.Reconcile)
-	go pool.Run(ctx)
+	finished := make(chan struct{})
+	go func() { defer close(finished); pool.Run(ctx) }()
+	defer func() { stop(); <-finished }()
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true

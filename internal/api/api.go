@@ -95,7 +95,9 @@ func InvokeFunction(c echo.Context) error {
 	r.Arrival = time.Now()
 	r.MaxRespT = invocationRequest.QoSMaxRespT
 	r.Class = invocationRequest.QoSClass
-	r.CanDoOffloading = invocationRequest.CanDoOffloading
+	// A forced cold start measures this worker, even if forwarding was requested.
+	r.ForceCold = invocationRequest.ForceCold
+	r.CanDoOffloading = invocationRequest.CanDoOffloading && !r.ForceCold
 	r.Async = invocationRequest.Async
 	r.ReturnOutput = invocationRequest.ReturnOutput
 

@@ -213,6 +213,33 @@ func (s *Store) components() []model.Component {
 
 // Publish commits one completed collection round, independent of HTTP clients.
 func (s *Store) Publish(now time.Time, round model.Round) {
+	s.publish(now, round, nil)
+}
+
+// Frame retains only fresh raw samples, without copying the dashboard histories.
+type Frame struct {
+	Version     int                        `json:"schema_version"`
+	Run         string                     `json:"run_id"`
+	Published   time.Time                  `json:"published_at"`
+	Instance    string                     `json:"instance_id"`
+	Revision    uint64                     `json:"revision"`
+	Area        string                     `json:"area"`
+	Interval    float64                    `json:"interval_seconds"`
+	DiscoveryOK bool                       `json:"discovery_ok"`
+	Round       model.Round                `json:"collection"`
+	Zone        model.Zone                 `json:"zone"`
+	Components  []model.Component          `json:"components"`
+	Snapshots   map[string]json.RawMessage `json:"snapshots"`
+}
+
+// PublishFrame detaches the committed round so encoding and disk I/O run outside the store lock.
+func (s *Store) PublishFrame(now time.Time, round model.Round, run string) Frame {
+	f := Frame{Version: 1, Run: run, Snapshots: make(map[string]json.RawMessage)}
+	s.publish(now, round, &f)
+	return f
+}
+
+func (s *Store) publish(now time.Time, round model.Round, f *Frame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !now.After(s.published) {
@@ -222,6 +249,9 @@ func (s *Store) Publish(now time.Time, round model.Round) {
 	s.round = round
 	s.published = now
 	for k, m := range s.entries {
+		if f != nil && m.pending != nil {
+			f.Snapshots[k] = m.pending.Body
+		}
 		s.commit(m)
 		if m.State == "online" && now.Sub(*m.Success) > s.stale {
 			m.State = "stale"
@@ -234,7 +264,8 @@ func (s *Store) Publish(now time.Time, round model.Round) {
 		p.At = now
 		m.history.Add(p, s.limit)
 	}
-	z := aggregation.Zone(now, s.components())
+	components := s.components()
+	z := aggregation.Zone(now, components)
 	coverage := z.Coverage
 	z.Point.Sources = &coverage
 	s.history.Add(z.Point, s.limit)
@@ -249,6 +280,13 @@ func (s *Store) Publish(now time.Time, round model.Round) {
 	s.quality.Add(bucket, int(qualityWindow/s.interval)+1)
 	s.recordFunctions(now)
 	s.notify()
+	if f != nil {
+		z.Quality = s.recentQuality(now)
+		z.Quality.Partial = z.Quality.Partial || !s.healthy
+		f.Published, f.Instance, f.Revision = now, s.instance, s.revision
+		f.Area, f.Interval, f.DiscoveryOK = s.area, s.interval.Seconds(), s.healthy
+		f.Round, f.Zone, f.Components = round, z, components
+	}
 }
 
 // Copy one revision under the read lock, then sort and aggregate the detached summaries.

@@ -107,6 +107,7 @@ var paramsFile string
 var asyncInvocation bool
 var verbose bool
 var returnOutput bool
+var forceCold bool
 var update bool
 var maxConcurrency int16
 var prewarmCount int64
@@ -126,6 +127,7 @@ func Init() {
 	invokeCmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Function parameter: <name>:<value>")
 	invokeCmd.Flags().StringVarP(&paramsFile, "params_file", "j", "", "File containing parameters (JSON)")
 	invokeCmd.Flags().BoolVarP(&asyncInvocation, "async", "a", false, "Asynchronous invocation")
+	invokeCmd.Flags().BoolVar(&forceCold, "force-cold", false, "Run on a fresh local container")
 	invokeCmd.Flags().BoolVarP(&returnOutput, "return_output", "o", false, "Capture function output (if supported by used runtime)")
 
 	rootCmd.AddCommand(createCmd)
@@ -242,7 +244,8 @@ func invoke(cmd *cobra.Command, args []string) {
 		Params:          paramsMap,
 		QoSClass:        qosClass,
 		QoSMaxRespT:     qosMaxRespT,
-		CanDoOffloading: true,
+		CanDoOffloading: !forceCold,
+		ForceCold:       forceCold,
 		ReturnOutput:    returnOutput,
 		Async:           asyncInvocation}
 	invocationBody, err := json.Marshal(request)

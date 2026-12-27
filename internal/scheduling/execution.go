@@ -6,6 +6,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/executor"
+	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/profiling"
@@ -71,6 +72,15 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	r.timing.RetryBackoff = invocationWait
 	r.timing.Execution = executionWallTime - invocationWait
 	r.timing.Overhead = completedAt.Sub(t0) - executionWallTime
+	if d := cont.Docker; !isWarm && d != nil {
+		r.timing.Docker = d
+		r.ColdStart = &function.ColdStartTiming{
+			Create: d.Create.Seconds(), CodeCopy: d.CodeCopy.Seconds(), Start: d.Start.Seconds(), ImagePull: d.ImagePull,
+			Dispatch: r.timing.Dispatch.Seconds(), Queue: r.timing.Queue.Seconds(),
+			Preparation: r.timing.Preparation.Seconds(), RetryBackoff: r.timing.RetryBackoff.Seconds(),
+			Overhead: r.timing.Overhead.Seconds(),
+		}
+	}
 	r.Duration = r.timing.Execution.Seconds()
 	r.ResponseTime = r.timing.Response.Seconds()
 

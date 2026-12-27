@@ -6,6 +6,7 @@ import (
 
 // InvocationRequest is an external invocation of a function (from API or CLI)
 type InvocationRequest struct {
+	ForceCold       bool `json:"ForceCold,omitempty"`
 	Params          map[string]interface{}
 	QoSClass        int64
 	QoSMaxRespT     float64

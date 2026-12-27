@@ -175,7 +175,7 @@ func TestAsyncCreationFailureReleasesResourcesBeforeCallback(t *testing.T) {
 		t.Fatal("initial reservation failed")
 	}
 	done := make(chan bool, 1)
-	node.NewContainerWithAcquiredResourcesAsync(f, func(*container.Container) { done <- false }, func(error) { done <- samePoolUsage(readPoolUsage(), before) })
+	node.NewContainerWithAcquiredResourcesAsync(&function.Request{Fun: f}, func(*container.Container) { done <- false }, func(error) { done <- samePoolUsage(readPoolUsage(), before) })
 	select {
 	case released := <-done:
 		if !released {

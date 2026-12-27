@@ -16,6 +16,7 @@ type RemovalReason string
 const (
 	Expired          RemovalReason = "expired"
 	MemoryPressure   RemovalReason = "memory_pressure"
+	ForcedCold       RemovalReason = "forced_cold"
 	FunctionShutdown RemovalReason = "function_shutdown"
 	NodeShutdown     RemovalReason = "node_shutdown"
 )
@@ -89,7 +90,7 @@ func (s *Store) RecordRemoval(name string, l Lifecycle, reason RemovalReason, at
 		switch reason {
 		case Expired:
 			c.Expired++
-		case FunctionShutdown:
+		case FunctionShutdown, ForcedCold:
 			c.Removed++
 		case NodeShutdown:
 			c.Shutdown++

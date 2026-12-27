@@ -11,13 +11,14 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/serverledge-faas/serverledge/internal/function"
-
 	"github.com/serverledge-faas/serverledge/internal/executor"
+	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/logging"
+	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
 
 // CreateContainer creates and starts a new container.
-func CreateContainer(f *function.Function, forceImagePull bool) (*Container, error) {
+func CreateContainer(f *function.Function, forceImagePull, prewarm bool) (*Container, error) {
 	image, err := getImageForFunction(f)
 	if err != nil {
 		return nil, err
@@ -31,7 +32,7 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 	return newContainer(image, f.TarFunctionCode, &ContainerOptions{
 		MemoryMB: f.MemoryMB,
 		CPUQuota: f.CPUDemand,
-	})
+	}, prewarm)
 }
 
 func getImageForFunction(fun *function.Function) (string, error) {
@@ -49,14 +50,36 @@ func getImageForFunction(fun *function.Function) (string, error) {
 	return image, nil
 }
 
-// CreateContainer creates and starts a new container.
-func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, error) {
+// newContainer copies the code before starting the executor.
+func newContainer(image, codeTar string, opts *ContainerOptions, prewarm bool) (*Container, error) {
+	var cold *worker.DockerTiming
+	var started time.Time
+	if !prewarm {
+		cold = &worker.DockerTiming{}
+		started = time.Now()
+	}
 	contID, err := cf.Create(image, opts) // cf = container factory
 	if err != nil {
 		log.Printf("Failed container creation\n")
 		return nil, err
 	}
 
+	// A copy or start failure occurs before the pool can take ownership.
+	ready := false
+	defer func() {
+		if !ready {
+			if err := cf.Destroy(contID); err != nil {
+				// FIXME: Retain the ID for a cleanup retry. The pool releases the
+				// reservation on creation failure, so the janitor cannot find this orphan.
+				logging.L().Warn("failed to remove incomplete container", "container_id", contID, "err", err)
+			}
+		}
+	}()
+	if cold != nil {
+		cold.Create = time.Since(started)
+		cold.ImagePull = opts.imagePull
+		started = time.Now()
+	}
 	if len(codeTar) > 0 {
 		var r io.Reader
 		// Decoding codeTar
@@ -83,13 +106,24 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		}
 	}
 
+	if cold != nil {
+		if len(codeTar) > 0 {
+			cold.CodeCopy = time.Since(started)
+		}
+		started = time.Now()
+	}
 	// Starts the container after copying the code in it
 	err = cf.Start(contID)
 	if err != nil {
 		return nil, err
 	}
 
+	if cold != nil {
+		cold.Start = time.Since(started)
+	}
+	ready = true
 	container := &Container{
+		Docker:        cold,
 		ID:            contID,
 		RequestsCount: 0,
 	}

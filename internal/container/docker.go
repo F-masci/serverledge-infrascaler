@@ -18,6 +18,7 @@ import (
 	regName "github.com/google/go-containerregistry/pkg/name"
 	regRemote "github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/logging"
 	"github.com/serverledge-faas/serverledge/utils"
 )
 
@@ -40,6 +41,7 @@ func InitDockerContainerFactory() *DockerFactory {
 
 func (cf *DockerFactory) Create(image string, opts *ContainerOptions) (ContainerID, error) {
 	if !cf.HasImage(image) {
+		opts.imagePull = true
 		_ = cf.PullImage(image)
 		// error ignored, as we might still have a stale copy of the image
 	}
@@ -65,9 +67,15 @@ func (cf *DockerFactory) Create(image string, opts *ContainerOptions) (Container
 	id := resp.ID
 
 	r, err := cf.cli.ContainerInspect(cf.ctx, id)
-	log.Printf("Container %s has name %s\n", id, r.Name)
-
-	return id, err
+	if err != nil {
+		if cleanupErr := cf.Destroy(id); cleanupErr != nil {
+			// FIXME: Retain the ID for a cleanup retry before returning the inspect error.
+			logging.L().Warn("failed to remove uninspected container", "container_id", id, "err", cleanupErr)
+		}
+		return "", err
+	}
+	logging.L().Debug("created container", "container_id", id, "name", r.Name)
+	return id, nil
 }
 
 func (cf *DockerFactory) CopyToContainer(contID ContainerID, content io.Reader, destPath string) error {
@@ -85,7 +93,12 @@ func (cf *DockerFactory) Start(contID ContainerID) error {
 func (cf *DockerFactory) Destroy(contID ContainerID) error {
 	// force set to true causes running container to be killed (and then
 	// removed)
-	return cf.cli.ContainerRemove(cf.ctx, contID, container.RemoveOptions{Force: true})
+	err := cf.cli.ContainerRemove(cf.ctx, contID, container.RemoveOptions{Force: true})
+	// A previous removal can succeed even if its response was lost.
+	if client.IsErrNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 var mutex = sync.Mutex{}
@@ -106,7 +119,10 @@ func (cf *DockerFactory) HasImage(img string) bool {
 		if len(summary.RepoTags) > 0 && strings.HasPrefix(summary.RepoTags[0], img) {
 			// We have the img, but we may need to refresh it
 			if config.GetBool(config.FACTORY_REFRESH_IMAGES, false) {
-				if refreshed, ok := refreshedImages[img]; !ok || !refreshed {
+				mutex.Lock()
+				refreshed := refreshedImages[img]
+				mutex.Unlock()
+				if !refreshed {
 					return false
 				}
 			}
@@ -131,7 +147,9 @@ func (cf *DockerFactory) PullImage(img string) error {
 	// This seems to be necessary to wait for the img to be pulled:
 	_, _ = io.Copy(io.Discard, pullResp)
 	log.Printf("Pulled image: %s\n", img)
+	mutex.Lock()
 	refreshedImages[img] = true
+	mutex.Unlock()
 	return nil
 }
 

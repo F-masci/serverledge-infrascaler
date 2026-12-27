@@ -15,6 +15,7 @@ type Request struct {
 	Params  map[string]interface{}
 	Arrival time.Time
 	RequestQoS
+	ForceCold       bool
 	CanDoOffloading bool
 	Async           bool
 	ReturnOutput    bool
@@ -25,11 +26,26 @@ type RequestQoS struct {
 	MaxRespT float64
 }
 
+// ColdStartTiming measures one fresh container. Create, CodeCopy and Start
+// are subintervals of Dispatch. RetryBackoff is already included in InitTime.
+type ColdStartTiming struct {
+	Create       float64 `json:"create_s"`
+	CodeCopy     float64 `json:"code_copy_s"`
+	Start        float64 `json:"start_s"`
+	ImagePull    bool    `json:"image_pull"`
+	Dispatch     float64 `json:"dispatch_s"`
+	Queue        float64 `json:"fifo_s"`
+	Preparation  float64 `json:"preparation_s"`
+	RetryBackoff float64 `json:"retry_backoff_s"`
+	Overhead     float64 `json:"overhead_s"`
+}
+
 type ExecutionReport struct {
+	ColdStart      *ColdStartTiming `json:"ColdStart,omitempty"`
 	Result         string
 	ResponseTime   float64 // time waited by the user to get the output: completion time - arrival time
 	IsWarmStart    bool
-	InitTime       float64 // time spent sleeping before initializing container
+	InitTime       float64 // dispatch, FIFO, preparation and executor retry sleeps
 	QueueingTime   float64 // time spent waiting in the queue
 	OffloadLatency float64 // time spent offloading the request
 	Duration       float64 // execution (service) time

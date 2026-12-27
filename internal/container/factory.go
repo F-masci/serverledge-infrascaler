@@ -35,15 +35,18 @@ type Factory interface {
 
 // ContainerOptions contains options for container creation.
 type ContainerOptions struct {
-	Cmd      []string
-	Env      []string
-	MemoryMB int64
-	CPUQuota float64
+	imagePull bool
+	Cmd       []string
+	Env       []string
+	MemoryMB  int64
+	CPUQuota  float64
 }
 
 type ContainerID = string
 
 type Container struct {
+	SingleUse      bool // Never share or return this container to the idle pool.
+	Docker         *worker.DockerTiming
 	Lifecycle      worker.Lifecycle
 	ID             ContainerID
 	RequestsCount  int16

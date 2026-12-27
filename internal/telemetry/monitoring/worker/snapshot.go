@@ -65,21 +65,41 @@ type Stats struct {
 	Pools               []Pool           `json:"pools"`
 }
 
+// Configuration identifies the worker settings relevant to calibration.
+type Configuration struct {
+	ForceCold  bool     `json:"force_cold"`
+	Expiration int      `json:"container_expiration_s"`
+	Cleanup    int      `json:"cleanup_interval_s"`
+	Policy     string   `json:"scheduling_policy"`
+	Profiling  bool     `json:"profiling_enabled"`
+	Runtimes   []string `json:"runtimes"`
+	Version    string   `json:"version"`
+}
+
 // Snapshot is the JSON response for GET /monitoring.
 type Snapshot struct {
-	SchemaVersion int       `json:"schema_version"`
-	InstanceID    string    `json:"instance_id"`
-	NodeID        string    `json:"node_id"`
-	Area          string    `json:"area"`
-	MachineTag    string    `json:"machine_tag"`
-	Architecture  string    `json:"architecture"`
-	StartedAt     time.Time `json:"started_at"`
-	SampledAt     time.Time `json:"sampled_at"`
-	UptimeSeconds float64   `json:"uptime_seconds"`
-	Stats         Stats     `json:"stats"`
+	Configuration *Configuration `json:"configuration,omitempty"`
+	SchemaVersion int            `json:"schema_version"`
+	InstanceID    string         `json:"instance_id"`
+	NodeID        string         `json:"node_id"`
+	Area          string         `json:"area"`
+	MachineTag    string         `json:"machine_tag"`
+	Architecture  string         `json:"architecture"`
+	StartedAt     time.Time      `json:"started_at"`
+	SampledAt     time.Time      `json:"sampled_at"`
+	UptimeSeconds float64        `json:"uptime_seconds"`
+	Stats         Stats          `json:"stats"`
+}
+
+type DockerTiming struct {
+	Create     shared.Duration `json:"create"`
+	CodeCopy   shared.Duration `json:"code_copy"`
+	Start      shared.Duration `json:"start"`
+	ImagePulls int             `json:"image_pulls"`
 }
 
 type Local struct {
+	Docker            *DockerTiming      `json:"docker,omitempty"`
 	Function          string             `json:"function"`
 	Async             bool               `json:"async"`
 	Warm              bool               `json:"warm"`

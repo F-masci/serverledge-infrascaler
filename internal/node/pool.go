@@ -16,6 +16,8 @@ type ContainerPool struct {
 	// for better efficiently we now use slices here instead of linked lists
 	busy []*container.Container
 	idle []*container.Container
+	// Failed removals retain their RAM reservation but cannot serve requests.
+	pendingRemoval map[*container.Container]int64
 }
 
 var NoWarmFoundErr = errors.New("no warm container is available")
@@ -48,7 +50,7 @@ func (fp *ContainerPool) popIdleContainer() (*container.Container, bool) {
 func (fp *ContainerPool) getReusableContainer(maxConcurrency int16) (*container.Container, bool) {
 	for _, elem := range fp.busy {
 		c := elem
-		if c.RequestsCount < maxConcurrency {
+		if !c.SingleUse && c.RequestsCount < maxConcurrency {
 			return c, true
 		}
 	}
@@ -149,12 +151,22 @@ func AcquireContainer(f *function.Function, onlyIfWarm bool) (*container.Contain
 }
 
 func HandleCompletion(cont *container.Container, f *function.Function) {
+	// Forced containers are exclusive. Keep their reservation until Docker
+	// finishes teardown, without blocking unrelated acquisitions on the pool lock.
+	removed := false
+	if cont.SingleUse {
+		err := destroyContainerWithLifecycle(cont, f.Name, worker.ForcedCold, f.MemoryMB)
+		removed = err == nil
+		if err != nil {
+			logging.L().Warn("cold container cleanup deferred to janitor", "container_id", cont.ID, "err", err)
+		}
+	}
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
 	cont.RequestsCount--
 	if cont.RequestsCount == 0 {
-		// the container is now idle and must be moved to the warm pool
+		// The last request finished. Remove the container from the busy pool.
 		fp := GetContainerPool(f)
 		// Search the container index in the slice
 		idx := -1
@@ -176,6 +188,18 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 		fp.busy[lastIdx] = nil          // nil to favor garbage collection
 		fp.busy = fp.busy[:lastIdx]     // pop the slice
 
+		LocalResources.usedCPUs -= f.CPUDemand
+		if cont.SingleUse && !removed {
+			if fp.pendingRemoval == nil {
+				fp.pendingRemoval = make(map[*container.Container]int64)
+			}
+			fp.pendingRemoval[cont] = f.MemoryMB
+			return
+		}
+		LocalResources.busyPoolUsedMem -= f.MemoryMB
+		if removed {
+			return
+		}
 		// finally, we add the container to the idle pool
 		d := time.Duration(config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600)) * time.Second
 		now := time.Now()
@@ -183,8 +207,6 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 		cont.ExpirationTime = now.Add(d).UnixNano()
 		fp.idle = append(fp.idle, cont)
 
-		LocalResources.usedCPUs -= f.CPUDemand
-		LocalResources.busyPoolUsedMem -= f.MemoryMB
 		LocalResources.warmPoolUsedMem += f.MemoryMB
 	}
 }
@@ -214,8 +236,17 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 // function, assuming that the required CPU and memory resources have been
 // already been acquired.
 func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool, forceImagePull bool) (*container.Container, error) {
+	return newReservedContainer(fun, startAsIdle, forceImagePull, false)
+}
+
+// NewInvocationContainer consumes the CPU and memory already reserved by the scheduler.
+func NewInvocationContainer(req *function.Request) (*container.Container, error) {
+	return newReservedContainer(req.Fun, false, false, req.ForceCold)
+}
+
+func newReservedContainer(fun *function.Function, startAsIdle, forceImagePull, singleUse bool) (*container.Container, error) {
 	started := time.Now()
-	cont, err := container.CreateContainer(fun, forceImagePull)
+	cont, err := container.CreateContainer(fun, forceImagePull, startAsIdle)
 	life := worker.Default.RecordCreation(fun.Name, startAsIdle, started, time.Now(), err == nil)
 
 	if err != nil {
@@ -235,6 +266,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		return nil, err
 	}
 
+	cont.SingleUse = singleUse
 	cont.Lifecycle = life
 	fp := GetContainerPool(fun)
 	if startAsIdle {
@@ -250,9 +282,9 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 	return cont, nil
 }
 
-func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback func(cont *container.Container), errCallback func(e error)) {
+func NewContainerWithAcquiredResourcesAsync(req *function.Request, okCallback func(cont *container.Container), errCallback func(e error)) {
 	go func() {
-		cont, err := NewContainerWithAcquiredResources(fun, false, false)
+		cont, err := NewInvocationContainer(req)
 		if err != nil {
 			// Notify only after releasing the reservation and its lock.
 			errCallback(err)
@@ -335,6 +367,16 @@ cleanup: // Phase 2: Cleanup
 	return true, nil
 }
 
+// Retry failed single-use removals under the pool lock, like expired containers.
+func (fp *ContainerPool) retryRemovals(name string) {
+	for c, memory := range fp.pendingRemoval {
+		if err := destroyContainerWithLifecycle(c, name, worker.ForcedCold, memory); err == nil {
+			LocalResources.busyPoolUsedMem -= memory
+			delete(fp.pendingRemoval, c)
+		}
+	}
+}
+
 // DeleteExpiredContainer is called by the container cleaner
 // Deletes expired warm container
 func DeleteExpiredContainer() {
@@ -343,7 +385,8 @@ func DeleteExpiredContainer() {
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
-	for _, pool := range LocalResources.containerPools {
+	for name, pool := range LocalResources.containerPools {
+		pool.retryRemovals(name)
 		// Index to track the position of kept elements
 		// Basically, since we now have slices, we want to avoid modifying the slice length while we're iterating
 		// over it. So, we keep track of the element (containers) we want to keep, then we move them to the front of
@@ -427,7 +470,8 @@ func ShutdownAllContainers() {
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
-	for _, pool := range LocalResources.containerPools {
+	for name, pool := range LocalResources.containerPools {
+		pool.retryRemovals(name)
 		for i, warmed := range pool.idle {
 			logging.L().Debug("removing warm container", "container_id", warmed.ID)
 

@@ -37,6 +37,11 @@ func (p *Local) Init() {
 }
 
 func (p *Local) OnCompletion(_ *function.Function, _ *function.ExecutionReport) {
+	p.drainQueue()
+}
+
+// Retry waiting requests after a completion or a failed asynchronous reservation.
+func (p *Local) drainQueue() {
 	if p.queue == nil {
 		return
 	}
@@ -49,7 +54,7 @@ func (p *Local) OnCompletion(_ *function.Function, _ *function.ExecutionReport) 
 	for !p.queue.isEmpty() && tryDequeueing {
 		req := p.queue.front()
 
-		containerID, _, err := node.AcquireContainer(req.Fun, true)
+		containerID, _, err := req.acquire(true)
 		if err == nil {
 			p.queue.dequeue()
 			logging.L().Debug("dispatched queued request", "req_id", req.Id(), "function", req.Fun.Name, "warm", true, "queue_length", p.queue.len())
@@ -65,11 +70,12 @@ func (p *Local) OnCompletion(_ *function.Function, _ *function.ExecutionReport) 
 				// This avoids blocking the thread during the cold
 				// start, but also allows us to check for resource
 				// availability before dequeueing
-				node.NewContainerWithAcquiredResourcesAsync(req.Fun, func(c *container.Container) {
+				node.NewContainerWithAcquiredResourcesAsync(req.Request, func(c *container.Container) {
 					execLocally(req, c, false)
 				}, func(e error) {
 					logging.L().Error("failed to create queued container", "req_id", req.Id(), "function", req.Fun.Name, "err", e)
 					dropRequest(req, worker.ContainerError)
+					p.drainQueue()
 				})
 			} else {
 				tryDequeueing = false

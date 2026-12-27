@@ -2,10 +2,15 @@ package monitoring
 
 import (
 	"net/http"
+	"runtime/debug"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/lithammer/shortuuid"
+	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
@@ -17,6 +22,34 @@ var (
 	workerStartedAt  = time.Now().UTC()
 	workerInstanceID = shortuuid.New()
 )
+
+// Resolve the binary version once, including the revision for development builds.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return setting.Value
+			}
+		}
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
+var configuration = sync.OnceValue(func() *contract.Configuration {
+	runtimes := make([]string, 0, len(container.RuntimeToInfo))
+	for name := range container.RuntimeToInfo {
+		runtimes = append(runtimes, name)
+	}
+	sort.Strings(runtimes)
+	return &contract.Configuration{
+		ForceCold: true, Expiration: config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600),
+		Cleanup:   config.GetInt(config.POOL_CLEANUP_PERIOD, 30),
+		Policy:    config.GetString(config.SCHEDULING_POLICY, "default"),
+		Profiling: config.GetBool(config.FUNCTION_PROFILING_ENABLED, false),
+		Runtimes:  runtimes, Version: version(),
+	}
+})
 
 // Handler returns the current worker snapshot.
 func Handler(c echo.Context) error {
@@ -58,6 +91,7 @@ func Handler(c echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.JSON(http.StatusOK, contract.Snapshot{
 		SchemaVersion: 1,
+		Configuration: configuration(),
 		InstanceID:    workerInstanceID,
 		NodeID:        id.Key,
 		Area:          id.Area,

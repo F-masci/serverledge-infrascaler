@@ -13,7 +13,7 @@ func setTimings(v *contract.Stats, registry *worker.RegistrySnapshot) {
 	local := registry.Local
 	v.Local = make([]contract.Local, 0, len(local))
 	for key, t := range local {
-		v.Local = append(v.Local, contract.Local{
+		localTiming := contract.Local{
 			Function: key.Function, Async: key.Async, Warm: key.Warm,
 			Response: shared.Seconds(t.Response), Dispatch: shared.Seconds(t.Dispatch),
 			Queue: shared.Seconds(t.Queue), Preparation: shared.Seconds(t.Preparation),
@@ -22,7 +22,14 @@ func setTimings(v *contract.Stats, registry *worker.RegistrySnapshot) {
 			Overhead:          shared.Seconds(t.Overhead),
 			ResponseQuantiles: shared.Quantiles(t.ResponseQuantiles),
 			SLOEvaluated:      t.SLOMet + t.SLOViolated, SLOMet: t.SLOMet, SLOViolated: t.SLOViolated,
-		})
+		}
+		if d := t.Docker; d != nil {
+			localTiming.Docker = &contract.DockerTiming{
+				Create: shared.Seconds(d.Create), CodeCopy: shared.Seconds(d.CodeCopy),
+				Start: shared.Seconds(d.Start), ImagePulls: d.ImagePulls,
+			}
+		}
+		v.Local = append(v.Local, localTiming)
 	}
 	sort.Slice(v.Local, func(i, j int) bool {
 		a, b := v.Local[i], v.Local[j]

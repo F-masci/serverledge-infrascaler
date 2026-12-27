@@ -88,13 +88,28 @@ func handleCloudOffload(r *Request) {
 	}
 }
 
+// Forced requests skip idle and shared busy containers on both arrival and FIFO retry.
+func (r *Request) acquire(onlyWarm bool) (*container.Container, bool, error) {
+	if !r.ForceCold {
+		return node.AcquireContainer(r.Fun, onlyWarm)
+	}
+	if onlyWarm {
+		return nil, false, node.NoWarmFoundErr
+	}
+	if !node.AcquireResourcesForNewContainer(r.Fun, false) {
+		return nil, false, node.OutOfResourcesErr
+	}
+	c, err := node.NewInvocationContainer(r.Request)
+	return c, false, err
+}
+
 // tryLocal dispatches immediately on success. Each policy decides how to
 // handle a failure (queue, forward, or drop).
 func tryLocal(r *Request) (worker.DropReason, bool) {
 	if !r.Fun.SupportsArch(node.LocalNode.Arch) {
 		return worker.UnsupportedArchitecture, false
 	}
-	c, warm, err := node.AcquireContainer(r.Fun, false)
+	c, warm, err := r.acquire(false)
 	if err == nil {
 		execLocally(r, c, warm)
 		return 0, true

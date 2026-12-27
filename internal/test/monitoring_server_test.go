@@ -290,3 +290,21 @@ func TestMonitoringRetention(t *testing.T) {
 	db.Publish(now.Add(4*time.Second), model.Round{})
 	require.Empty(t, db.Function("work").History)
 }
+
+func TestMonitoringRecordingFreshSamples(t *testing.T) {
+	db := store.New("ROME", time.Second, 3*time.Second, 2)
+	target := model.Target{ID: "ic", Kind: model.IC, URL: "http://private"}
+	db.Reconcile([]model.Target{target}, true)
+	now := time.Now()
+	db.Apply(target, now, &model.Sample{At: now, Instance: "one", Body: json.RawMessage(`{"instance_id":"one"}`)}, "")
+	first := db.PublishFrame(now, model.Round{Targets: 1}, "pilot")
+	require.Equal(t, db.View().Revision, first.Revision)
+	db.Apply(target, now.Add(time.Second), nil, "timeout")
+	second := db.PublishFrame(now.Add(time.Second), model.Round{Targets: 1, Failed: 1}, "pilot")
+	require.Empty(t, second.Snapshots)
+	require.Equal(t, "stale", second.Components[0].State)
+	require.JSONEq(t, `{"instance_id":"one"}`, string(first.Snapshots[target.Key()]))
+	body, err := json.Marshal(first)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), target.URL)
+}
