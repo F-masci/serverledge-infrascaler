@@ -124,18 +124,31 @@ func (p *FirecrackerNodeProvider) Close() error {
 	return firstErr
 }
 
+// tapInUse reports whether a host TAP interface is already attached to a running VM (IFF_RUNNING / LOWER_UP).
+func tapInUse(name string) bool {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return false
+	}
+	return iface.Flags&net.FlagRunning != 0
+}
+
 func (p *FirecrackerNodeProvider) allocateSlotLocked() (int, string, string, error) {
 	for slot := 0; slot < p.cfg.MaxSlots; slot++ {
-		if !p.usedSlots[slot] {
-			octet := p.cfg.FirstHostOctet + slot
-			if octet > 254 {
-				break
-			}
-			p.usedSlots[slot] = true
-			ip := fmt.Sprintf("%s.%d", p.cfg.SubnetPrefix, octet)
-			tap := fmt.Sprintf("%s%d", p.cfg.TapPrefix, slot)
-			return slot, ip, tap, nil
+		if p.usedSlots[slot] {
+			continue
 		}
+		octet := p.cfg.FirstHostOctet + slot
+		if octet > 254 {
+			break
+		}
+		tap := fmt.Sprintf("%s%d", p.cfg.TapPrefix, slot)
+		if tapInUse(tap) {
+			continue
+		}
+		p.usedSlots[slot] = true
+		ip := fmt.Sprintf("%s.%d", p.cfg.SubnetPrefix, octet)
+		return slot, ip, tap, nil
 	}
 	return 0, "", "", fmt.Errorf("no free firecracker TAP/IP slots available (max=%d)", p.cfg.MaxSlots)
 }
