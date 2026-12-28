@@ -57,7 +57,7 @@ func DrainNode(c echo.Context) error {
 	reqBody := c.Request().Body
 	if reqBody != nil {
 		if err := json.NewDecoder(reqBody).Decode(&req); err != nil && err != io.EOF {
-			return c.String(http.StatusBadRequest, "invalid drain request payload")
+			return errorResponse(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid drain request payload")
 		}
 	}
 
@@ -134,7 +134,7 @@ func ResumeNode(c echo.Context) error {
 	if !registration.IsRegistered() {
 		if err := registration.RegisterNode(); err != nil {
 			logging.L().Error("failed to re-register node in etcd on resume", "err", err)
-			return c.String(http.StatusInternalServerError, "failed to re-register node in etcd")
+			return errorResponse(c, http.StatusInternalServerError, ReasonRegistryUnavailable, "failed to re-register node in etcd")
 		}
 	}
 	logging.L().Info("node resumed and registered in etcd")

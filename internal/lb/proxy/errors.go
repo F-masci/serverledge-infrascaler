@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/serverledge-faas/serverledge/internal/httperr"
 	"github.com/serverledge-faas/serverledge/internal/lb/mab"
 	lbstats "github.com/serverledge-faas/serverledge/internal/stats/lb"
 )
@@ -14,7 +15,12 @@ import (
 type invocationKey struct{}
 
 const (
-	ErrorReasonHeader = "Serverledge-Error-Reason"
+	ErrorReasonHeader     = httperr.HeaderReason
+	ErrorOriginHeader     = httperr.HeaderOrigin
+	ErrorOriginIDHeader   = httperr.HeaderOriginID
+	ErrorOriginIPHeader   = httperr.HeaderOriginIP
+	ErrorOriginAreaHeader = httperr.HeaderOriginArea
+	ErrorOriginTagHeader  = httperr.HeaderOriginTag
 
 	proxyErrorStatusKey  = "serverledge.proxy_error_status"
 	proxyErrorReasonKey  = "serverledge.proxy_error_reason"
@@ -23,16 +29,16 @@ const (
 
 // ErrorReason is a stable, machine-readable reason code returned by the LB
 // both in the Serverledge-Error-Reason header and in the JSON error body.
-type ErrorReason string
+type ErrorReason = httperr.Reason
 
 const (
-	ReasonFunctionNotFound     ErrorReason = "function_not_found"
-	ReasonNoCapacity           ErrorReason = "no_capacity"
-	ReasonNoAvailableWorker    ErrorReason = "no_available_worker"
-	ReasonWakeTimeout          ErrorReason = "wake_timeout"
-	ReasonHardwareNotSupported ErrorReason = "hardware_not_supported"
-	ReasonRingUnavailable      ErrorReason = "ring_unavailable"
-	ReasonInternalRoutingError ErrorReason = "internal_routing_error"
+	ReasonFunctionNotFound     = httperr.ReasonFunctionNotFound
+	ReasonNoCapacity           = httperr.ReasonNoCapacity
+	ReasonNoAvailableWorker    = httperr.ReasonNoAvailableWorker
+	ReasonWakeTimeout          = httperr.ReasonWakeTimeout
+	ReasonHardwareNotSupported = httperr.ReasonHardwareNotSupported
+	ReasonRingUnavailable      = httperr.ReasonRingUnavailable
+	ReasonInternalRoutingError = httperr.ReasonInternalRoutingError
 )
 
 // SetError records a structured proxy error on the Echo context before returning nil from Next().
@@ -182,18 +188,6 @@ func proxyErrorMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 
 func writeProxyError(c echo.Context, status int) error {
 	message, _ := c.Get(proxyErrorMessageKey).(string)
-	if message == "" {
-		message = http.StatusText(status)
-	}
 	reason, _ := c.Get(proxyErrorReasonKey).(ErrorReason)
-	payload := map[string]interface{}{
-		"Success": false,
-		"Error":   message,
-	}
-	if reason != "" {
-		c.Response().Header().Set(ErrorReasonHeader, string(reason))
-		payload["Reason"] = string(reason)
-	}
-
-	return c.JSON(status, payload)
+	return httperr.Write(c, status, httperr.OriginLB, reason, message)
 }

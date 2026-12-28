@@ -19,6 +19,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/client"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/httperr"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/peer"
 
@@ -33,28 +34,32 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 )
 
-const ErrorReasonHeader = "Serverledge-Error-Reason"
+const (
+	ErrorReasonHeader     = httperr.HeaderReason
+	ErrorOriginHeader     = httperr.HeaderOrigin
+	ErrorOriginIDHeader   = httperr.HeaderOriginID
+	ErrorOriginIPHeader   = httperr.HeaderOriginIP
+	ErrorOriginAreaHeader = httperr.HeaderOriginArea
+	ErrorOriginTagHeader  = httperr.HeaderOriginTag
+)
 
-type ErrorReason string
+type ErrorReason = httperr.Reason
 
 const (
-	ReasonNodeDraining         ErrorReason = "node_draining"
-	ReasonFunctionNotFound     ErrorReason = "function_not_found"
-	ReasonWorkflowNotFound     ErrorReason = "workflow_not_found"
-	ReasonInvalidRequest       ErrorReason = "invalid_request"
-	ReasonOutOfResources       ErrorReason = "out_of_resources"
-	ReasonInvocationFailed     ErrorReason = "invocation_failed"
-	ReasonInvalidRuntime       ErrorReason = "invalid_runtime"
-	ReasonInvalidResourceLimit ErrorReason = "invalid_resource_limit"
-	ReasonAlreadyExists        ErrorReason = "already_exists"
-	ReasonRegistryUnavailable  ErrorReason = "registry_unavailable"
+	ReasonNodeDraining         = httperr.ReasonNodeDraining
+	ReasonFunctionNotFound     = httperr.ReasonFunctionNotFound
+	ReasonWorkflowNotFound     = httperr.ReasonWorkflowNotFound
+	ReasonInvalidRequest       = httperr.ReasonInvalidRequest
+	ReasonOutOfResources       = httperr.ReasonOutOfResources
+	ReasonInvocationFailed     = httperr.ReasonInvocationFailed
+	ReasonInvalidRuntime       = httperr.ReasonInvalidRuntime
+	ReasonInvalidResourceLimit = httperr.ReasonInvalidResourceLimit
+	ReasonAlreadyExists        = httperr.ReasonAlreadyExists
+	ReasonRegistryUnavailable  = httperr.ReasonRegistryUnavailable
 )
 
 func errorResponse(c echo.Context, status int, reason ErrorReason, message string) error {
-	if reason != "" {
-		c.Response().Header().Set(ErrorReasonHeader, string(reason))
-	}
-	return c.String(status, message)
+	return httperr.Write(c, status, httperr.OriginWorker, reason, message)
 }
 
 var requestsPool = sync.Pool{

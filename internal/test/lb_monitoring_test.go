@@ -160,10 +160,23 @@ func TestLBMonitoring(t *testing.T) {
 	if got := rec.Header().Get(proxy.ErrorReasonHeader); got != string(proxy.ReasonHardwareNotSupported) {
 		t.Fatalf("error reason header=%q, want %q", got, proxy.ReasonHardwareNotSupported)
 	}
+	if got := rec.Header().Get(proxy.ErrorOriginHeader); got != "lb" {
+		t.Fatalf("error origin header=%q, want %q", got, "lb")
+	}
+	var errBody struct {
+		Success bool   `json:"Success"`
+		Reason  string `json:"Reason"`
+		Origin  struct {
+			Component string `json:"Component"`
+		} `json:"Origin"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody.Success || errBody.Reason != string(proxy.ReasonHardwareNotSupported) || errBody.Origin.Component != "lb" {
+		t.Fatalf("unexpected error JSON body: %s (err=%v)", rec.Body.String(), err)
+	}
 	// Unknown function returns 404 with function_not_found instead of panicking with 500.
 	rec404 := request("POST", "/invoke/does-not-exist", 404)
-	if got := rec404.Header().Get(proxy.ErrorReasonHeader); got != string(proxy.ReasonFunctionNotFound) {
-		t.Fatalf("unknown function reason=%q, want %q", got, proxy.ReasonFunctionNotFound)
+	if got := rec404.Header().Get(proxy.ErrorReasonHeader); got != string(proxy.ReasonFunctionNotFound) || rec404.Header().Get(proxy.ErrorOriginHeader) != "lb" {
+		t.Fatalf("unknown function reason=%q origin=%q, want %q / lb", got, rec404.Header().Get(proxy.ErrorOriginHeader), proxy.ReasonFunctionNotFound)
 	}
 	// Unaware balancer with no capacity returns 429 with no_capacity instead of panicking with 500.
 	eUnaware := echo.New()
@@ -173,9 +186,9 @@ func TestLBMonitoring(t *testing.T) {
 	reqUnaware := httptest.NewRequest("POST", path, nil)
 	recUnaware := httptest.NewRecorder()
 	eUnaware.ServeHTTP(recUnaware, reqUnaware)
-	if recUnaware.Code != 429 || recUnaware.Header().Get(proxy.ErrorReasonHeader) != string(proxy.ReasonNoCapacity) {
-		t.Fatalf("unaware no-capacity: status=%d reason=%q, want 429 / %q",
-			recUnaware.Code, recUnaware.Header().Get(proxy.ErrorReasonHeader), proxy.ReasonNoCapacity)
+	if recUnaware.Code != 429 || recUnaware.Header().Get(proxy.ErrorReasonHeader) != string(proxy.ReasonNoCapacity) || recUnaware.Header().Get(proxy.ErrorOriginHeader) != "lb" {
+		t.Fatalf("unaware no-capacity: status=%d reason=%q origin=%q, want 429 / %q / lb",
+			recUnaware.Code, recUnaware.Header().Get(proxy.ErrorReasonHeader), recUnaware.Header().Get(proxy.ErrorOriginHeader), proxy.ReasonNoCapacity)
 	}
 	empty.RegisterWakeRing("sleeping", "arm64", time.Second, nil)
 	var idle struct {
