@@ -60,6 +60,7 @@ UnixServer(sock, Handler).serve_forever()
 		WorkDir:         filepath.Join(tmpDir, "work"),
 		SubnetPrefix:    "172.20.0",
 		GatewayIP:       "172.20.0.1",
+		DNS:             "192.168.0.19",
 		FirstHostOctet:  10,
 	})
 	require.NoError(t, err)
@@ -93,7 +94,8 @@ UnixServer(sock, Handler).serve_forever()
 	require.NoError(t, err)
 	text := string(raw)
 	require.Contains(t, text, `"/machine-config"`)
-	require.Contains(t, text, `"sl.etcd=172.20.0.1:2379"`)
+	require.Contains(t, text, ` sl.dns=192.168.0.19 `)
+	require.Contains(t, text, ` sl.etcd=172.20.0.1:2379"`)
 	require.Contains(t, text, `"action_type": "InstanceStart"`)
 	require.Contains(t, text, `"state": "Paused"`)
 	require.Contains(t, text, `"state": "Resumed"`)

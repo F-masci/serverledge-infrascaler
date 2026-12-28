@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 )
@@ -129,6 +130,7 @@ func RegisterFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.StringVar(&cfg.Firecracker.BaseRootfsPath, "fc-rootfs", cfg.Firecracker.BaseRootfsPath, "path to base ext4 rootfs image (used when -provider=firecracker)")
 	fs.StringVar(&cfg.Firecracker.WorkDir, "fc-workdir", cfg.Firecracker.WorkDir, "working directory for microVM sockets, logs, and CoW rootfs clones")
 	fs.StringVar(&cfg.Firecracker.SubnetPrefix, "fc-subnet", cfg.Firecracker.SubnetPrefix, "IPv4 /24 subnet prefix for microVM guests")
+	fs.StringVar(&cfg.Firecracker.DNS, "fc-dns", cfg.Firecracker.DNS, "IPv4 resolver reachable from microVMs")
 	fs.StringVar(&cfg.Firecracker.GatewayIP, "fc-gateway", cfg.Firecracker.GatewayIP, "host bridge IPv4 gateway reachable from microVMs")
 	fs.IntVar(&cfg.Firecracker.FirstHostOctet, "fc-first-octet", cfg.Firecracker.FirstHostOctet, "starting last IPv4 octet allocated to microVMs")
 	fs.StringVar(&cfg.Firecracker.TapPrefix, "fc-tap-prefix", cfg.Firecracker.TapPrefix, "prefix of pre-created host TAP interfaces (e.g. tap-sl0, tap-sl1...)")
@@ -184,6 +186,12 @@ func (c FirecrackerProviderConfig) withDefaults() FirecrackerProviderConfig {
 // Validate checks FirecrackerProviderConfig fields and verifies kernel/rootfs paths exist.
 func (c FirecrackerProviderConfig) Validate() error {
 	var errs []error
+	if c.DNS != "" {
+		ip, err := netip.ParseAddr(c.DNS)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 240 {
+			errs = append(errs, fmt.Errorf("invalid firecracker DNS IPv4 address %q", c.DNS))
+		}
+	}
 	if strings.TrimSpace(c.KernelImagePath) == "" {
 		errs = append(errs, errors.New("firecracker kernel image path is required"))
 	} else if _, err := os.Stat(c.KernelImagePath); err != nil {

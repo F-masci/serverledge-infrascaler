@@ -47,6 +47,8 @@ type FirecrackerProviderConfig struct {
 	SubnetPrefix string
 	// GatewayIP is the host bridge IPv4 address reachable from inside microVMs (default: "172.20.0.1").
 	GatewayIP string
+	// DNS is optional for guest images that configure their own resolver.
+	DNS string
 	// FirstHostOctet is the starting last-octet assigned to microVM slot 0 (default: 10).
 	FirstHostOctet int
 	// NetmaskBits is the CIDR prefix length for guest eth0 (default: 24).
@@ -408,6 +410,9 @@ func buildFCBootArgs(cfg FirecrackerProviderConfig, spec ProvisionSpec, guestIP 
 		fmt.Sprintf("sl.cpus=%.2f", spec.CPUs),
 		fmt.Sprintf("sl.api_port=%d", cfg.APIPort),
 		fmt.Sprintf("sl.udp_port=%d", cfg.UDPPort),
+	}
+	if cfg.DNS != "" {
+		parts = append(parts, "sl.dns="+cfg.DNS)
 	}
 	if etcdAddr != "" {
 		parts = append(parts, fmt.Sprintf("sl.etcd=%s", etcdAddr))
