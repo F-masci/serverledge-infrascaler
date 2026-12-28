@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -177,6 +178,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 	if !ok {
 		lbstats.Counters.UnknownFunction.Add(1)
 		logging.L().Warn("dropping request for unknown function", "function", funcName)
+		proxy.SetFunctionNotFound(c, funcName)
 		return nil
 	}
 
@@ -206,7 +208,11 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		recordUnrouted(compatibleTags)
 		lbstats.Counters.NoCompatibleRing.Add(1)
 		logging.L().Warn("no compatible machine tag available", "function", funcName)
-		proxy.SetHardwareNotSupported(c, funcName)
+		if len(compatibleTags) > 0 {
+			proxy.SetRingUnavailable(c, funcName)
+		} else {
+			proxy.SetHardwareNotSupported(c, funcName)
+		}
 		return nil
 	}
 
@@ -215,7 +221,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		recordUnrouted(compatibleTags)
 		lbstats.Counters.SelectionFailure.Add(1)
 		logging.L().Warn("unable to select compatible tag", "function", funcName)
-		proxy.SetHardwareNotSupported(c, funcName)
+		proxy.SetInternalRoutingError(c, fmt.Sprintf("Unable to select compatible ring for function '%s'", funcName))
 		return nil
 	}
 
@@ -252,7 +258,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 				lbstats.Counters.WakeTimeouts.Add(1)
 				logging.L().Warn("wake-on-demand hold timeout", "function", funcName, "ring", targetTag)
 			}
-			proxy.SetHardwareNotSupported(c, funcName)
+			proxy.SetWakeTimeout(c, funcName, targetTag)
 			return nil
 		}
 	}
@@ -296,7 +302,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		}
 		lbstats.Counters.NoCandidate.Add(1)
 		logging.L().Warn("no candidate available after fallback", "function", funcName, "selected_arm", targetTag)
-		proxy.SetHardwareNotSupported(c, funcName)
+		proxy.SetNoCapacity(c, funcName)
 		return nil
 	}
 
@@ -313,7 +319,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 
 		lbstats.Counters.SelectionFailure.Add(1)
 		logging.L().Warn("candidate missing machine_tag", "candidate", candidate.Name, "function", funcName)
-		proxy.SetHardwareNotSupported(c, funcName)
+		proxy.SetInternalRoutingError(c, fmt.Sprintf("Selected worker '%s' missing machine tag", candidate.Name))
 
 		return nil
 	}
@@ -355,7 +361,7 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 				"execution_arm", candidateTag,
 			)
 
-			proxy.SetHardwareNotSupported(c, funcName)
+			proxy.SetInternalRoutingError(c, fmt.Sprintf("Missing MAB decision record for function '%s'", funcName))
 			return nil
 		}
 	}

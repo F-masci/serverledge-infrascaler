@@ -94,7 +94,11 @@ func finishInvocation(c echo.Context, request *invocation, panicked bool, err er
 		counts.Cancelled.Add(1)
 		request.result = lbstats.Cancelled
 	} else if !forwarded {
-		request.result = lbstats.Rejected
+		if status >= 400 && status < 500 && status != http.StatusTooManyRequests {
+			request.result = lbstats.Other
+		} else {
+			request.result = lbstats.Rejected
+		}
 	} else {
 		switch {
 		case err != nil || panicked:

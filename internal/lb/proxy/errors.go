@@ -13,26 +13,93 @@ import (
 
 type invocationKey struct{}
 
-const proxyErrorStatusKey = "serverledge.proxy_error_status"
-const proxyErrorMessageKey = "serverledge.proxy_error_message"
+const (
+	ErrorReasonHeader = "Serverledge-Error-Reason"
 
-func setProxyError(c echo.Context, status int, message string) {
+	proxyErrorStatusKey  = "serverledge.proxy_error_status"
+	proxyErrorReasonKey  = "serverledge.proxy_error_reason"
+	proxyErrorMessageKey = "serverledge.proxy_error_message"
+)
+
+// ErrorReason is a stable, machine-readable reason code returned by the LB
+// both in the Serverledge-Error-Reason header and in the JSON error body.
+type ErrorReason string
+
+const (
+	ReasonFunctionNotFound     ErrorReason = "function_not_found"
+	ReasonNoCapacity           ErrorReason = "no_capacity"
+	ReasonNoAvailableWorker    ErrorReason = "no_available_worker"
+	ReasonWakeTimeout          ErrorReason = "wake_timeout"
+	ReasonHardwareNotSupported ErrorReason = "hardware_not_supported"
+	ReasonRingUnavailable      ErrorReason = "ring_unavailable"
+	ReasonInternalRoutingError ErrorReason = "internal_routing_error"
+)
+
+// SetError records a structured proxy error on the Echo context before returning nil from Next().
+func SetError(c echo.Context, status int, reason ErrorReason, message string) {
 	c.Set(proxyErrorStatusKey, status)
+	c.Set(proxyErrorReasonKey, reason)
 	c.Set(proxyErrorMessageKey, message)
 }
 
 // SetNoTargets marks an empty pool before Echo tries to dereference a nil target.
 func SetNoTargets(c echo.Context) {
-	setProxyError(c, http.StatusServiceUnavailable, "No available worker")
+	SetError(c, http.StatusServiceUnavailable, ReasonNoAvailableWorker, "No available worker")
 }
 
+// SetFunctionNotFound marks an invocation targeting a function absent from the registry.
+func SetFunctionNotFound(c echo.Context, functionName string) {
+	message := "Function not found"
+	if functionName != "" {
+		message = fmt.Sprintf("Function '%s' not found", functionName)
+	}
+	SetError(c, http.StatusNotFound, ReasonFunctionNotFound, message)
+}
+
+// SetNoCapacity marks a routing rejection caused by insufficient worker resources.
+func SetNoCapacity(c echo.Context, functionName string) {
+	message := "No worker with sufficient resources"
+	if functionName != "" {
+		message = fmt.Sprintf("No worker with sufficient resources for function '%s'", functionName)
+	}
+	SetError(c, http.StatusTooManyRequests, ReasonNoCapacity, message)
+}
+
+// SetWakeTimeout marks a scale-to-zero hold that expired before a node became ready.
+func SetWakeTimeout(c echo.Context, functionName, ring string) {
+	message := "Wake-on-demand timed out"
+	if ring != "" {
+		message = fmt.Sprintf("Wake-on-demand timed out for ring '%s'", ring)
+	} else if functionName != "" {
+		message = fmt.Sprintf("Wake-on-demand timed out for function '%s'", functionName)
+	}
+	SetError(c, http.StatusServiceUnavailable, ReasonWakeTimeout, message)
+}
+
+// SetHardwareNotSupported marks a function whose architecture/tag constraints match no known ring.
 func SetHardwareNotSupported(c echo.Context, functionName string) {
 	message := "Hardware not supported"
 	if functionName != "" {
 		message = fmt.Sprintf("Hardware not supported for function '%s'", functionName)
 	}
+	SetError(c, http.StatusUnprocessableEntity, ReasonHardwareNotSupported, message)
+}
 
-	setProxyError(c, http.StatusTooManyRequests, message)
+// SetRingUnavailable marks a function whose compatible rings currently have zero ready nodes and no wake-up.
+func SetRingUnavailable(c echo.Context, functionName string) {
+	message := "Compatible ring unavailable"
+	if functionName != "" {
+		message = fmt.Sprintf("No ready nodes in compatible rings for function '%s'", functionName)
+	}
+	SetError(c, http.StatusServiceUnavailable, ReasonRingUnavailable, message)
+}
+
+// SetInternalRoutingError marks an unexpected internal LB routing invariant failure.
+func SetInternalRoutingError(c echo.Context, message string) {
+	if message == "" {
+		message = "Internal routing error"
+	}
+	SetError(c, http.StatusInternalServerError, ReasonInternalRoutingError, message)
 }
 
 // proxyErrorMiddleware translates routing refusals into HTTP responses.
@@ -118,9 +185,15 @@ func writeProxyError(c echo.Context, status int) error {
 	if message == "" {
 		message = http.StatusText(status)
 	}
-
-	return c.JSON(status, map[string]interface{}{
+	reason, _ := c.Get(proxyErrorReasonKey).(ErrorReason)
+	payload := map[string]interface{}{
 		"Success": false,
 		"Error":   message,
-	})
+	}
+	if reason != "" {
+		c.Response().Header().Set(ErrorReasonHeader, string(reason))
+		payload["Reason"] = string(reason)
+	}
+
+	return c.JSON(status, payload)
 }

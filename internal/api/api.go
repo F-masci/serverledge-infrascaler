@@ -33,6 +33,30 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 )
 
+const ErrorReasonHeader = "Serverledge-Error-Reason"
+
+type ErrorReason string
+
+const (
+	ReasonNodeDraining         ErrorReason = "node_draining"
+	ReasonFunctionNotFound     ErrorReason = "function_not_found"
+	ReasonWorkflowNotFound     ErrorReason = "workflow_not_found"
+	ReasonInvalidRequest       ErrorReason = "invalid_request"
+	ReasonOutOfResources       ErrorReason = "out_of_resources"
+	ReasonInvocationFailed     ErrorReason = "invocation_failed"
+	ReasonInvalidRuntime       ErrorReason = "invalid_runtime"
+	ReasonInvalidResourceLimit ErrorReason = "invalid_resource_limit"
+	ReasonAlreadyExists        ErrorReason = "already_exists"
+	ReasonRegistryUnavailable  ErrorReason = "registry_unavailable"
+)
+
+func errorResponse(c echo.Context, status int, reason ErrorReason, message string) error {
+	if reason != "" {
+		c.Response().Header().Set(ErrorReasonHeader, string(reason))
+	}
+	return c.String(status, message)
+}
+
 var requestsPool = sync.Pool{
 	New: func() any {
 		return new(function.Request)
@@ -49,7 +73,7 @@ var workflowInvocationRequestPool = sync.Pool{
 func GetFunctions(c echo.Context) error {
 	list, err := function.GetAll()
 	if err != nil {
-		return c.String(http.StatusServiceUnavailable, "")
+		return errorResponse(c, http.StatusServiceUnavailable, ReasonRegistryUnavailable, "")
 	}
 	return c.JSON(http.StatusOK, list)
 }
@@ -60,7 +84,7 @@ func InvokeFunction(c echo.Context) error {
 	admitted := node.TryAcquireRequest()
 	worker.Default.RecordHTTPAdmission(admitted)
 	if !admitted {
-		return c.String(http.StatusServiceUnavailable, "Node is draining")
+		return errorResponse(c, http.StatusServiceUnavailable, ReasonNodeDraining, "Node is draining")
 	}
 
 	// Tracks whether ownership of node.ReleaseRequest() has been transferred to an
@@ -79,14 +103,14 @@ func InvokeFunction(c echo.Context) error {
 	fun, ok := function.GetFunction(funcName)
 	if !ok {
 		log.Printf("Dropping request for unknown fun '%s'\n", funcName)
-		return c.String(http.StatusNotFound, "Function unknown")
+		return errorResponse(c, http.StatusNotFound, ReasonFunctionNotFound, "Function unknown")
 	}
 
 	var invocationRequest client.InvocationRequest
 	err := json.NewDecoder(c.Request().Body).Decode(&invocationRequest)
 	if err != nil && err != io.EOF {
 		log.Printf("Could not parse request: %v\n", err)
-		return fmt.Errorf("could not parse request: %v", err)
+		return errorResponse(c, http.StatusBadRequest, ReasonInvalidRequest, fmt.Sprintf("Could not parse request: %v", err))
 	}
 	r := requestsPool.Get().(*function.Request)
 	defer requestsPool.Put(r)
@@ -147,10 +171,10 @@ func InvokeFunction(c echo.Context) error {
 	setMetricsHeaders()
 
 	if errors.Is(err, node.OutOfResourcesErr) {
-		return c.String(http.StatusTooManyRequests, "")
+		return errorResponse(c, http.StatusTooManyRequests, ReasonOutOfResources, "")
 	} else if err != nil {
 		log.Printf("Invocation failed: %v\n", err)
-		return c.String(http.StatusInternalServerError, "Node has not enough resources")
+		return errorResponse(c, http.StatusInternalServerError, ReasonInvocationFailed, "Invocation failed")
 	} else {
 		latencyCostS := executionReport.ResponseTime - executionReport.Duration
 		if r.Fun.SLOTargetS > 0 {
@@ -178,7 +202,7 @@ func PollAsyncResult(c echo.Context) error {
 	etcdClient, err := utils.GetEtcdClient()
 	if err != nil {
 		log.Println("Could not connect to Etcd")
-		return c.String(http.StatusInternalServerError, "Failed to connect to the Global Registry")
+		return errorResponse(c, http.StatusServiceUnavailable, ReasonRegistryUnavailable, "Failed to connect to the Global Registry")
 	}
 
 	ctx := context.Background()
@@ -208,7 +232,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 	}
 
 	if f.CPUDemand <= 0 || math.IsNaN(f.CPUDemand) || math.IsInf(f.CPUDemand, 0) {
-		return c.String(http.StatusUnprocessableEntity, "Invalid CPU limit")
+		return errorResponse(c, http.StatusUnprocessableEntity, ReasonInvalidResourceLimit, "Invalid CPU limit")
 	}
 
 	pattern := getFunctionTagPatternForAPI(&f)
@@ -216,7 +240,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		normalizedPattern := normalizeTagPatternForAPI(pattern)
 		if _, err := regexp.Compile(normalizedPattern); err != nil {
 			log.Printf("Invalid tag_pattern '%s': %v\n", pattern, err)
-			return c.String(http.StatusBadRequest, "Invalid tag_pattern")
+			return errorResponse(c, http.StatusBadRequest, ReasonInvalidRequest, "Invalid tag_pattern")
 		}
 	}
 
@@ -226,7 +250,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		_, ok := function.GetFunction(f.Name) // TODO: we would need a system-wide lock here...
 		if ok {
 			log.Printf("Dropping request for already existing function '%s'\n", f.Name)
-			return c.String(http.StatusConflict, "")
+			return errorResponse(c, http.StatusConflict, ReasonAlreadyExists, "")
 		}
 
 		isUpdate = false
@@ -241,7 +265,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		selectedRuntime, ok := container.RuntimeToInfo[f.Runtime]
 		if !ok {
 			log.Printf("User indicated unknown runtime: %s\n", f.Runtime)
-			return c.String(http.StatusNotFound, "Invalid runtime.")
+			return errorResponse(c, http.StatusUnprocessableEntity, ReasonInvalidRuntime, "Invalid runtime.")
 		}
 		f.SupportedArchs = []string{container.X86, container.ARM}
 		if f.MaxConcurrency > 1 && !selectedRuntime.ConcurrencySupported {
@@ -289,7 +313,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 	}
 
 	if f.MemoryMB < 1 {
-		return c.String(http.StatusUnprocessableEntity, "Invalid memory limit")
+		return errorResponse(c, http.StatusUnprocessableEntity, ReasonInvalidResourceLimit, "Invalid memory limit")
 	}
 
 	if f.MaxConcurrency <= 0 {
@@ -355,20 +379,20 @@ func GetServerStatus(c echo.Context) error {
 // PrewarmFunction handles a prewarming request.
 func PrewarmFunction(c echo.Context) error {
 	if node.IsDraining() {
-		return c.String(http.StatusServiceUnavailable, "Node is draining")
+		return errorResponse(c, http.StatusServiceUnavailable, ReasonNodeDraining, "Node is draining")
 	}
 
 	var req client.PrewarmingRequest
 	err := json.NewDecoder(c.Request().Body).Decode(&req)
 	if err != nil && err != io.EOF {
 		log.Printf("Could not parse request: %v\n", err)
-		return err
+		return errorResponse(c, http.StatusBadRequest, ReasonInvalidRequest, fmt.Sprintf("Could not parse request: %v", err))
 	}
 
 	fun, ok := function.GetFunction(req.Function)
 	if !ok {
 		log.Printf("Dropping request for unknown fun '%s'\n", req.Function)
-		return c.String(http.StatusNotFound, "Function unknown")
+		return errorResponse(c, http.StatusNotFound, ReasonFunctionNotFound, "Function unknown")
 	}
 
 	count, err := node.PrewarmInstances(fun, req.Instances, req.ForceImagePull)

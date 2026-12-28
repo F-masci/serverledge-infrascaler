@@ -156,7 +156,27 @@ func TestLBMonitoring(t *testing.T) {
 	empty := routing.NewArchitectureAwareBalancer(nil)
 	lbapi.RegisterRoutes(e, empty, "test", true)
 	proxy.Register(e, empty, true, lbapi.IsLocalRoute)
-	request("POST", path, 429)
+	rec := request("POST", path, 422)
+	if got := rec.Header().Get(proxy.ErrorReasonHeader); got != string(proxy.ReasonHardwareNotSupported) {
+		t.Fatalf("error reason header=%q, want %q", got, proxy.ReasonHardwareNotSupported)
+	}
+	// Unknown function returns 404 with function_not_found instead of panicking with 500.
+	rec404 := request("POST", "/invoke/does-not-exist", 404)
+	if got := rec404.Header().Get(proxy.ErrorReasonHeader); got != string(proxy.ReasonFunctionNotFound) {
+		t.Fatalf("unknown function reason=%q, want %q", got, proxy.ReasonFunctionNotFound)
+	}
+	// Unaware balancer with no capacity returns 429 with no_capacity instead of panicking with 500.
+	eUnaware := echo.New()
+	emptyUnaware := routing.NewArchitectureUnawareBalancer(nil)
+	lbapi.RegisterRoutes(eUnaware, emptyUnaware, "test", false)
+	proxy.Register(eUnaware, emptyUnaware, false, lbapi.IsLocalRoute)
+	reqUnaware := httptest.NewRequest("POST", path, nil)
+	recUnaware := httptest.NewRecorder()
+	eUnaware.ServeHTTP(recUnaware, reqUnaware)
+	if recUnaware.Code != 429 || recUnaware.Header().Get(proxy.ErrorReasonHeader) != string(proxy.ReasonNoCapacity) {
+		t.Fatalf("unaware no-capacity: status=%d reason=%q, want 429 / %q",
+			recUnaware.Code, recUnaware.Header().Get(proxy.ErrorReasonHeader), proxy.ReasonNoCapacity)
+	}
 	empty.RegisterWakeRing("sleeping", "arm64", time.Second, nil)
 	var idle struct {
 		Stats struct {
@@ -168,7 +188,7 @@ func TestLBMonitoring(t *testing.T) {
 		t.Fatalf("unexpected idle topology: %+v (%v)", idle, err)
 	}
 	after := lbstats.Counters.Snapshot()
-	if after.NoCompatibleRing != before.NoCompatibleRing+1 || after.WorkerRejections != before.WorkerRejections+1 || after.Forwarded != before.Forwarded+5 || after.HTTP[4] != before.HTTP[4]+2 || after.HTTP[5] != before.HTTP[5]+2 || after.ConnectionFailures != before.ConnectionFailures+1 {
+	if after.NoCompatibleRing != before.NoCompatibleRing+1 || after.WorkerRejections != before.WorkerRejections+1 || after.Forwarded != before.Forwarded+5 || after.HTTP[4] != before.HTTP[4]+4 || after.HTTP[5] != before.HTTP[5]+2 || after.ConnectionFailures != before.ConnectionFailures+1 {
 		t.Fatalf("unexpected terminal outcomes: %+v", after)
 	}
 }

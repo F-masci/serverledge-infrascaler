@@ -43,7 +43,8 @@ func CreateWorkflowFromASL(e echo.Context) error {
 	decodedSrc, err := base64.StdEncoding.DecodeString(creationRequest.ASLSrc)
 	if err != nil {
 		log.Printf("Could not decode workflow source ASL: %v", err)
-		return e.JSON(http.StatusBadRequest, "workflow already exists")
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonInvalidRequest))
+		return e.JSON(http.StatusBadRequest, "invalid base64 ASL source")
 	}
 
 	comp, err := workflow.FromASL(creationRequest.Name, decodedSrc[:])
@@ -148,6 +149,7 @@ func ResumeWorkflow(e echo.Context) error {
 	wflow, ok := workflow.Get(workflowName)
 	if !ok {
 		log.Printf("Dropping request for unknown workflow '%s'", workflowName)
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonWorkflowNotFound))
 		return e.JSON(http.StatusNotFound, "function workflow '"+workflowName+"' does not exist")
 	}
 
@@ -155,7 +157,8 @@ func ResumeWorkflow(e echo.Context) error {
 	err := json.NewDecoder(e.Request().Body).Decode(&clientReq)
 	if err != nil && err != io.EOF {
 		log.Printf("Could not parse invoke request - error during decoding: %v", err)
-		return e.JSON(http.StatusInternalServerError, "failed to parse workflow invocation request. Check parameters and workflow definition")
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonInvalidRequest))
+		return e.JSON(http.StatusBadRequest, "failed to parse workflow invocation request. Check parameters and workflow definition")
 	}
 
 	req := workflowInvocationRequestPool.Get().(*workflow.Request)
@@ -192,6 +195,7 @@ func InvokeWorkflow(e echo.Context) error {
 	wflow, ok := workflow.Get(workflowName)
 	if !ok {
 		log.Printf("Dropping request for unknown workflow '%s'", workflowName)
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonWorkflowNotFound))
 		return e.JSON(http.StatusNotFound, "function workflow '"+workflowName+"' does not exist")
 	}
 
@@ -199,7 +203,8 @@ func InvokeWorkflow(e echo.Context) error {
 	err := json.NewDecoder(e.Request().Body).Decode(&clientReq)
 	if err != nil && err != io.EOF {
 		log.Printf("Could not parse invoke request - error during decoding: %v", err)
-		return e.JSON(http.StatusInternalServerError, "failed to parse workflow invocation request. Check parameters and workflow definition")
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonInvalidRequest))
+		return e.JSON(http.StatusBadRequest, "failed to parse workflow invocation request. Check parameters and workflow definition")
 	}
 
 	req := workflowInvocationRequestPool.Get().(*workflow.Request)
@@ -227,7 +232,7 @@ func InvokeWorkflow(e echo.Context) error {
 func handleWorkflowInvocation(e echo.Context, req *workflow.Request) error {
 	if !node.TryAcquireRequest() {
 		workflowInvocationRequestPool.Put(req)
-		return e.String(http.StatusServiceUnavailable, "Node is draining")
+		return errorResponse(e, http.StatusServiceUnavailable, ReasonNodeDraining, "Node is draining")
 	}
 
 	if req.Async {
@@ -264,9 +269,10 @@ func handleWorkflowInvocation(e echo.Context, req *workflow.Request) error {
 
 	if errors.Is(err, node.OutOfResourcesErr) {
 		log.Printf("[Rq-%v] Returning 429", req.Id)
-		return e.String(http.StatusTooManyRequests, "")
+		return errorResponse(e, http.StatusTooManyRequests, ReasonOutOfResources, "")
 	} else if err != nil {
 		log.Printf("[Rq-%v] Invocation failed: %v", req.Id, err)
+		e.Response().Header().Set(ErrorReasonHeader, string(ReasonInvocationFailed))
 		return e.JSON(http.StatusInternalServerError, err.Error())
 	} else {
 		log.Printf("[Rq-%v] Invocation succeeded", req.Id)

@@ -76,6 +76,7 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	if !ok {
 		lbstats.Counters.UnknownFunction.Add(1)
 		logging.L().Warn("dropping request for unknown function", "function", funcName)
+		proxy.SetFunctionNotFound(c, funcName)
 		return nil
 	}
 
@@ -105,6 +106,7 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 		}
 		recordUnrouted(tags)
 		lbstats.Counters.NoCandidate.Add(1)
+		proxy.SetNoCapacity(c, funcName)
 	}
 	return candidate
 }
