@@ -245,3 +245,20 @@ const WORKFLOW_SAVE_FUNCTION_INPUT_TO_FILE = "workflow.profiling.saveinput"
 
 const LOAD_BALANCER_POLICY = "loadbalancer.policy"
 const LOAD_BALANCER_TARGET_UPDATE_INTERVAL = "loadbalancer.targets.interval"
+
+// Worker node power consumption metering/estimation settings.
+const POWER_ENABLED = "power.enabled"
+const POWER_METHOD = "power.method"                   // auto | rapl | specpower | nonlinear | linear | resource
+const POWER_FALLBACK_METHOD = "power.fallback_method" // used by auto when RAPL is unavailable (default: specpower)
+const POWER_PROFILE = "power.profile"                 // e.g. gcp:n2, gcp:n2-standard-4, custom
+const POWER_RAPL_PATH = "power.rapl_path"             // Linux sysfs RAPL domain directory
+const POWER_SAMPLE_MS = "power.sample_ms"             // fallback sampler interval when resource_sample_ms == 0
+const POWER_PUE = "power.pue"                         // datacenter PUE multiplier (default: 1.0)
+const POWER_IDLE_WATTS = "power.idle_watts"
+const POWER_BUSY_WATTS = "power.busy_watts"
+const POWER_EXPONENT_R = "power.exponent_r"
+const POWER_BASE_WATTS = "power.base_watts"
+const POWER_CPU_WATTS_PER_UTIL = "power.cpu_watts_per_util"
+const POWER_MEM_WATTS_PER_GB = "power.mem_watts_per_gb"
+const POWER_DISK_WATTS_PER_MBPS = "power.disk_watts_per_mbps"
+const POWER_VCPUS = "power.vcpus"

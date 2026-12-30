@@ -29,6 +29,7 @@ type Stats struct {
 	AcceptedCold        int64             `json:"accepted_cold_total"`
 	Recent              []Invocation      `json:"recent,omitempty"`
 	ResourceUsage       *Usage            `json:"resource_usage"`
+	Power               *Power            `json:"power,omitempty"`
 	ProfileWindowSize   int               `json:"profile_window_size"`
 	LifecycleWindowSize int               `json:"lifecycle_window_size"`
 	Lifecycle           Containers        `json:"container_lifecycle"`
@@ -151,6 +152,26 @@ type Memory struct {
 	Total     uint64 `json:"total_bytes"`
 	Available uint64 `json:"available_bytes"`
 	Used      uint64 `json:"used_bytes"`
+}
+
+type PowerBreakdown struct {
+	BaseWatts   float64 `json:"base_watts,omitempty"`
+	CPUWatts    float64 `json:"cpu_watts,omitempty"`
+	MemoryWatts float64 `json:"memory_watts,omitempty"`
+	IOWatts     float64 `json:"io_watts,omitempty"`
+}
+
+type Power struct {
+	Available    bool            `json:"available"`
+	Method       string          `json:"method"`
+	Profile      string          `json:"profile,omitempty"`
+	PowerWatts   float64         `json:"power_watts"`
+	EnergyJoules float64         `json:"energy_joules"`
+	EnergyKWh    float64         `json:"energy_kwh"`
+	PUE          float64         `json:"pue"`
+	Breakdown    *PowerBreakdown `json:"breakdown,omitempty"`
+	SampledAt    time.Time       `json:"sampled_at"`
+	Error        string          `json:"error,omitempty"`
 }
 
 type PoolMemory struct {

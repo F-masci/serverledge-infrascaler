@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/container"
+	"github.com/serverledge-faas/serverledge/internal/power"
 	"github.com/serverledge-faas/serverledge/internal/profiling"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 )
@@ -50,6 +51,7 @@ type resourceSampler struct {
 	interval      time.Duration
 	limit, cursor int
 	previous      profiling.NodeResourceSnapshot
+	disk          *power.DiskSampler
 	cache         map[memoryTarget]memoryReading
 }
 
@@ -59,7 +61,7 @@ func SampleResources(ctx context.Context, interval time.Duration, limit int) {
 	if interval <= 0 {
 		return
 	}
-	sampler := resourceSampler{interval: interval, limit: limit}
+	sampler := resourceSampler{interval: interval, limit: limit, disk: power.NewDiskSampler()}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -79,6 +81,9 @@ func (s *resourceSampler) sample(ctx context.Context) *worker.ResourceUsage {
 		CPU: worker.CPUUsageBetween(s.previous, host), Memory: host.Memory,
 		MemoryAvailable: host.MemoryAvailable && host.Memory.TotalBytes > 0 && host.Memory.AvailableBytes <= host.Memory.TotalBytes,
 		Errors:          len(host.CollectionErrors),
+	}
+	if pm := power.Default(); pm != nil {
+		pm.Update(power.SampleFromSnapshots(s.previous, host, s.disk))
 	}
 	s.previous = host
 	load, err := worker.LoadAverage()

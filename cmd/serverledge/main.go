@@ -17,6 +17,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/peer"
+	"github.com/serverledge-faas/serverledge/internal/power"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 	"github.com/serverledge-faas/serverledge/internal/scheduling/policy"
@@ -170,6 +171,36 @@ func main() {
 		}()
 	}
 
+	if config.GetBool(config.POWER_ENABLED, true) {
+		powerCfg := power.DefaultConfig()
+		powerCfg.Method = power.SourceKind(config.GetString(config.POWER_METHOD, string(powerCfg.Method)))
+		powerCfg.FallbackMethod = power.SourceKind(config.GetString(config.POWER_FALLBACK_METHOD, string(powerCfg.FallbackMethod)))
+		powerCfg.Profile = config.GetString(config.POWER_PROFILE, powerCfg.Profile)
+		powerCfg.RAPLPath = config.GetString(config.POWER_RAPL_PATH, powerCfg.RAPLPath)
+		powerCfg.PUE = config.GetFloat(config.POWER_PUE, powerCfg.PUE)
+		powerCfg.IdleWatts = config.GetFloat(config.POWER_IDLE_WATTS, powerCfg.IdleWatts)
+		powerCfg.BusyWatts = config.GetFloat(config.POWER_BUSY_WATTS, powerCfg.BusyWatts)
+		powerCfg.ExponentR = config.GetFloat(config.POWER_EXPONENT_R, powerCfg.ExponentR)
+		powerCfg.BaseWatts = config.GetFloat(config.POWER_BASE_WATTS, powerCfg.BaseWatts)
+		powerCfg.CPUWattsPerUtil = config.GetFloat(config.POWER_CPU_WATTS_PER_UTIL, powerCfg.CPUWattsPerUtil)
+		powerCfg.MemWattsPerGB = config.GetFloat(config.POWER_MEM_WATTS_PER_GB, powerCfg.MemWattsPerGB)
+		powerCfg.DiskWattsPerMBps = config.GetFloat(config.POWER_DISK_WATTS_PER_MBPS, powerCfg.DiskWattsPerMBps)
+		powerCfg.VCPUs = config.GetInt(config.POWER_VCPUS, powerCfg.VCPUs)
+
+		powerMeter, err := power.NewMeter(powerCfg)
+		if err != nil {
+			fatal("failed to initialize power meter", "method", powerCfg.Method, "err", err)
+		}
+		power.SetDefault(powerMeter)
+		initial := powerMeter.Read(context.Background())
+		logger.Info("power meter initialized",
+			"configured_method", powerCfg.Method,
+			"active_method", initial.Method,
+			"profile", initial.Profile,
+			"pue", initial.PUE,
+		)
+	}
+
 	e := echo.New()
 
 	// Function scheduling policy
@@ -180,6 +211,12 @@ func main() {
 	defer stopSampling()
 	if intervalMS > 0 {
 		go node.SampleResources(samplingCtx, time.Duration(intervalMS)*time.Millisecond, readLimit)
+	} else if pm := power.Default(); pm != nil {
+		powerSampleMS := config.GetInt(config.POWER_SAMPLE_MS, 1000)
+		if powerSampleMS < 100 {
+			powerSampleMS = 100
+		}
+		go power.RunSampler(samplingCtx, pm, time.Duration(powerSampleMS)*time.Millisecond)
 	}
 
 	// Workflow offloading policy

@@ -1,6 +1,7 @@
 package monitoring
 
 import (
+	"context"
 	"net/http"
 	"runtime/debug"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/node"
+	"github.com/serverledge-faas/serverledge/internal/power"
 	"github.com/serverledge-faas/serverledge/internal/stats/worker"
 	contract "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring/worker"
 )
@@ -54,7 +56,7 @@ var configuration = sync.OnceValue(func() *contract.Configuration {
 // Handler returns the current worker snapshot.
 func Handler(c echo.Context) error {
 	id := node.LocalNode
-	stats := buildStats(node.Stats())
+	stats := buildStats(c.Request().Context(), node.Stats())
 	if c.QueryParam("recent") == "true" {
 		for _, v := range worker.Default.RecentInvocations() {
 			item := contract.Invocation{
@@ -105,7 +107,7 @@ func Handler(c echo.Context) error {
 }
 
 // Combine scheduler gauges, host measurements and bounded function summaries.
-func buildStats(s worker.RuntimeStats) contract.Stats {
+func buildStats(ctx context.Context, s worker.RuntimeStats) contract.Stats {
 	usage := worker.Default.Usage()
 	pools := make([]contract.Pool, len(s.Containers.Pools))
 	for i, p := range s.Containers.Pools {
@@ -122,6 +124,7 @@ func buildStats(s worker.RuntimeStats) contract.Stats {
 		OffloadsByArea: registry.Destinations,
 		AcceptedCold:   s.Scheduling.AcceptedCold,
 		ResourceUsage:  buildUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
+		Power:               buildPower(ctx),
 		LifecycleWindowSize: registry.LifecycleWindowSize,
 		Lifecycle:           buildContainers(registry.Containers),
 		Functions:           make([]contract.Function, 0, len(registry.Functions)),
@@ -176,4 +179,32 @@ func buildStats(s worker.RuntimeStats) contract.Stats {
 	}
 	setTimings(&v, &registry)
 	return v
+}
+
+func buildPower(ctx context.Context) *contract.Power {
+	meter := power.Default()
+	if meter == nil {
+		return nil
+	}
+	r := meter.Read(ctx)
+	p := &contract.Power{
+		Available:    r.Available,
+		Method:       string(r.Method),
+		Profile:      r.Profile,
+		PowerWatts:   r.PowerWatts,
+		EnergyJoules: r.EnergyJoules,
+		EnergyKWh:    r.EnergyKWh,
+		PUE:          r.PUE,
+		SampledAt:    r.SampledAt,
+		Error:        r.Error,
+	}
+	if r.Breakdown != nil {
+		p.Breakdown = &contract.PowerBreakdown{
+			BaseWatts:   r.Breakdown.BaseWatts,
+			CPUWatts:    r.Breakdown.CPUWatts,
+			MemoryWatts: r.Breakdown.MemoryWatts,
+			IOWatts:     r.Breakdown.IOWatts,
+		}
+	}
+	return p
 }
