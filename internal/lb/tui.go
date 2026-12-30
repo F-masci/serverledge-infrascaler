@@ -77,8 +77,8 @@ func lbDashboardSections(width, rows int) []ui.Section {
 	}
 	if !compact {
 		traffic = append(traffic, fmt.Sprintf("Warm %d · cold %d · async %d · fallback %d · targets +%d/-%d", s.WarmStarts, s.ColdStarts, s.AsyncAccepted, s.Fallbacks, s.TargetsAdded, s.TargetsRemoved))
-		if t := lbstats.SyncTimings.Snapshot(); t.Response.Count > 0 {
-			traffic = append(traffic, fmt.Sprintf("Sync · mean %.2f ms · p95 %.2f ms · p99 %.2f ms", t.Response.Mean().Seconds()*1000, t.ResponseQuantiles.P95.Seconds()*1000, t.ResponseQuantiles.P99.Seconds()*1000))
+		if t := lbstats.SyncTimings.Snapshot(); t.Window.Response.Count > 0 {
+			traffic = append(traffic, fmt.Sprintf("Sync · mean %.2f ms · p95 %.2f ms · p99 %.2f ms", t.Window.Response.Mean().Seconds()*1000, t.Window.ResponseQuantiles.P95.Seconds()*1000, t.Window.ResponseQuantiles.P99.Seconds()*1000))
 		}
 		if s.Mode == policy.MAB {
 			m := mab.GlobalDecisionStats.Snapshot()

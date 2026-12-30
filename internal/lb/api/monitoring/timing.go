@@ -6,7 +6,7 @@ import (
 	shared "github.com/serverledge-faas/serverledge/internal/telemetry/monitoring"
 )
 
-func timingStats(t lbstats.TimingStats) echo.Map {
+func timingSummary(t lbstats.TimingSummary) echo.Map {
 	return echo.Map{
 		"response":                   shared.Seconds(t.Response),
 		"routing":                    shared.Seconds(t.Routing),
@@ -14,5 +14,12 @@ func timingStats(t lbstats.TimingStats) echo.Map {
 		"proxy":                      shared.Seconds(t.Proxy),
 		"worker_response":            shared.Seconds(t.WorkerResponse),
 		"response_quantiles_seconds": shared.Quantiles(t.ResponseQuantiles),
+	}
+}
+
+func timingStats(t lbstats.TimingStats) echo.Map {
+	return echo.Map{
+		"window":     timingSummary(t.Window),
+		"cumulative": timingSummary(t.Cumulative),
 	}
 }

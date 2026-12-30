@@ -29,10 +29,10 @@ func outcomes(o lbstats.Outcomes) map[string]any {
 func timings(s lbstats.Series) map[string]any {
 	sync, async := s.Timings()
 	out := map[string]any{}
-	if sync.Response.Count > 0 {
+	if sync.Cumulative.Response.Count > 0 {
 		out["sync"] = timingStats(sync)
 	}
-	if async.Response.Count > 0 {
+	if async.Cumulative.Response.Count > 0 {
 		out["async"] = timingStats(async)
 	}
 	return out

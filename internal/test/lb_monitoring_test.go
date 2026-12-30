@@ -92,14 +92,17 @@ func TestLBMonitoring(t *testing.T) {
 				} `json:"functions"`
 				Timing struct {
 					Sync, Async struct {
-						Response, Routing, Proxy struct {
-							Count int
-							Sum   float64 `json:"sum_seconds"`
+						Window, Cumulative struct {
+							Response, Routing, Proxy struct {
+								Count int
+								Sum   float64 `json:"sum_seconds"`
+							}
+							Worker struct {
+								Count int
+								Sum   float64 `json:"sum_seconds"`
+							} `json:"worker_response"`
+							Quantiles map[string]float64 `json:"response_quantiles_seconds"`
 						}
-						Worker struct {
-							Count int
-							Sum   float64 `json:"sum_seconds"`
-						} `json:"worker_response"`
 					}
 				} `json:"timing"`
 				Traffic    map[string]any   `json:"traffic"`
@@ -120,9 +123,13 @@ func TestLBMonitoring(t *testing.T) {
 			t.Fatalf("unexpected live data: %s", rec.Body.String())
 		}
 		sync, async := data.Stats.Timing.Sync, data.Stats.Timing.Async
-		if sync.Response.Count != syncBefore.Response.Count+1 || async.Response.Count != asyncBefore.Response.Count+1 ||
-			!almostEqual(sync.Response.Sum, sync.Routing.Sum+sync.Proxy.Sum, 1e-9) ||
-			!almostEqual(sync.Worker.Sum, syncBefore.WorkerResponse.Sum.Seconds()+0.00001, 1e-9) || async.Worker.Count != 0 {
+		if sync.Window.Response.Count != syncBefore.Window.Response.Count+1 || async.Window.Response.Count != asyncBefore.Window.Response.Count+1 ||
+			!almostEqual(sync.Window.Response.Sum, sync.Window.Routing.Sum+sync.Window.Proxy.Sum, 1e-9) ||
+			!almostEqual(sync.Window.Worker.Sum, syncBefore.Window.WorkerResponse.Sum.Seconds()+0.00001, 1e-9) || async.Window.Worker.Count != 0 ||
+			sync.Cumulative.Response.Count != syncBefore.Cumulative.Response.Count+1 ||
+			async.Cumulative.Response.Count != asyncBefore.Cumulative.Response.Count+1 ||
+			!almostEqual(sync.Cumulative.Worker.Sum, syncBefore.Cumulative.WorkerResponse.Sum.Seconds()+0.00001, 1e-9) ||
+			sync.Cumulative.Quantiles["p95"] <= 0 {
 			t.Fatalf("unexpected timing windows: %+v", data.Stats.Timing)
 		}
 		expected := map[string]int64{
@@ -217,9 +224,16 @@ func TestLBTimingWindow(t *testing.T) {
 		w.Record(sample)
 	}
 	s := w.Snapshot()
-	if s.Response.Count != 500 || s.Response.Max != 500*time.Millisecond || s.ResponseQuantiles.P95 != 475*time.Millisecond ||
-		s.WakeWait.Count != 1 || s.WorkerResponse.Count != 0 || s.Proxy.Sum+s.Routing.Sum+s.WakeWait.Sum != s.Response.Sum {
-		t.Fatalf("invalid sliding window: %+v", s)
+	wStats := s.Window
+	if wStats.Response.Count != 500 || wStats.Response.Max != 500*time.Millisecond || wStats.ResponseQuantiles.P95 != 475*time.Millisecond ||
+		wStats.WakeWait.Count != 1 || wStats.WorkerResponse.Count != 0 || wStats.Proxy.Sum+wStats.Routing.Sum+wStats.WakeWait.Sum != wStats.Response.Sum {
+		t.Fatalf("invalid sliding window: %+v", wStats)
+	}
+	c := s.Cumulative
+	if c.Response.Count != 501 || c.Response.Max != time.Hour || c.WorkerResponse.Count != 1 || c.WorkerResponse.Sum != time.Hour ||
+		c.WakeWait.Count != 1 || c.Proxy.Sum+c.Routing.Sum+c.WakeWait.Sum != c.Response.Sum ||
+		c.ResponseQuantiles.P95 < 455*time.Millisecond || c.ResponseQuantiles.P95 > 495*time.Millisecond {
+		t.Fatalf("invalid cumulative timing summary: %+v", c)
 	}
 }
 
@@ -277,7 +291,9 @@ func TestLBLiveConcurrentSnapshots(t *testing.T) {
 	v := r.Snapshot()
 	f := v.Functions[0]
 	times, _ := f.Timings()
-	if f.Completed != 600 || f.InFlight != 0 || f.Pending != 0 || len(f.Recent) != 5 || times.Response.Count != 500 || v.Targets["w"].Completed != 600 {
+	if f.Completed != 600 || f.InFlight != 0 || f.Pending != 0 || len(f.Recent) != 5 ||
+		times.Window.Response.Count != 500 || times.Cumulative.Response.Count != 600 ||
+		times.Cumulative.ResponseQuantiles.P95 != time.Millisecond || v.Targets["w"].Completed != 600 {
 		t.Fatalf("lost concurrent updates: %+v", f)
 	}
 }
