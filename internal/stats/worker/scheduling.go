@@ -18,12 +18,14 @@ const (
 )
 
 type schedulerCounters struct {
+	localCold                     atomic.Int64
 	queueLength, queueCapacity    atomic.Int64
 	local, remote, remoteFailures atomic.Int64
 	drops                         [dropReasons]atomic.Int64
 }
 
 type Scheduling struct {
+	AcceptedCold                              int64
 	SyncSubmissions, AsyncSubmissions         int64
 	QueueLength, QueueCapacity                int64
 	LocalDecisions, Offloads, OffloadFailures int64
@@ -38,13 +40,36 @@ func (s *Store) SetQueue(length, capacity int) {
 }
 
 // Count a local dispatch before its outcome is known.
-func (s *Store) RecordLocalDecision() { s.scheduler.local.Add(1) }
+func (s *Store) RecordLocalDecision(function string, warm bool) {
+	s.scheduler.local.Add(1)
+	if !warm {
+		s.scheduler.localCold.Add(1)
+	}
+	s.registry.mu.Lock()
+	w := &s.registry.touch(function).workload
+	w.Accepted++
+	if !warm {
+		w.AcceptedCold++
+	}
+	s.registry.mu.Unlock()
+}
 
 // Count a remote decision before attempting the HTTP exchange.
 func (s *Store) RecordOffload(function string) {
+	s.RecordOffloadTo(function, "")
+}
+
+// An empty area denotes intra-zone forwarding.
+func (s *Store) RecordOffloadTo(function, area string) {
 	s.scheduler.remote.Add(1)
 	s.registry.mu.Lock()
 	s.registry.touch(function).workload.Offloads++
+	if area != "" {
+		if s.registry.destinations == nil {
+			s.registry.destinations = make(map[string]uint64)
+		}
+		s.registry.destinations[area]++
+	}
 	s.registry.mu.Unlock()
 }
 
@@ -72,6 +97,7 @@ func (s *Store) RecordDrop(function string, async bool, reason DropReason, elaps
 func (s *Store) scheduling() Scheduling {
 	c := &s.scheduler
 	v := Scheduling{
+		AcceptedCold:    c.localCold.Load(),
 		SyncSubmissions: s.syncSubmissions.Load(), AsyncSubmissions: s.asyncSubmissions.Load(),
 		QueueLength: c.queueLength.Load(), QueueCapacity: c.queueCapacity.Load(),
 		LocalDecisions: c.local.Load(), Offloads: c.remote.Load(), OffloadFailures: c.remoteFailures.Load(),

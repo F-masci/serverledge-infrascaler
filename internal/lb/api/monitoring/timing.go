@@ -18,8 +18,10 @@ func timingSummary(t lbstats.TimingSummary) echo.Map {
 }
 
 func timingStats(t lbstats.TimingStats) echo.Map {
+	cumulative := timingSummary(t.Cumulative)
+	cumulative["response_bins_ns"] = t.ResponseBinsNS
 	return echo.Map{
 		"window":     timingSummary(t.Window),
-		"cumulative": timingSummary(t.Cumulative),
+		"cumulative": cumulative,
 	}
 }

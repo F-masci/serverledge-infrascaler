@@ -98,7 +98,7 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 		worker.Default.RecordDrop(r.Fun.Name, async, decision.Reason, time.Since(r.Arrival))
 		return nil, node.OutOfResourcesErr
 	case policy.ExecuteRemote:
-		worker.Default.RecordOffload(r.Fun.Name)
+		worker.Default.RecordOffloadTo(r.Fun.Name, decision.RemoteArea)
 		report, err := forwarding.Send(r, decision.RemoteHost, async)
 		worker.Default.RecordOffloadResult(r.Fun.Name, async, err != nil, time.Since(r.Arrival))
 		if err != nil {
@@ -109,7 +109,7 @@ func submit(r *function.Request, async bool) (*function.ExecutionReport, error) 
 		}
 		return report, err
 	case policy.ExecuteLocal:
-		worker.Default.RecordLocalDecision()
+		worker.Default.RecordLocalDecision(r.Fun.Name, decision.Warm)
 		req := &scheduledRequest{
 			Request:         r,
 			ExecutionReport: &function.ExecutionReport{QueueingTime: pending.ArrivalToDequeue.Seconds()},

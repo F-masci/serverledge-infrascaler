@@ -119,7 +119,9 @@ func buildStats(s worker.RuntimeStats) contract.Stats {
 	}
 	registry := worker.Default.RegistrySnapshot()
 	v := contract.Stats{
-		ResourceUsage: buildUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
+		OffloadsByArea: registry.Destinations,
+		AcceptedCold:   s.Scheduling.AcceptedCold,
+		ResourceUsage:  buildUsage(usage), ProfileWindowSize: registry.ProfileWindowSize,
 		LifecycleWindowSize: registry.LifecycleWindowSize,
 		Lifecycle:           buildContainers(registry.Containers),
 		Functions:           make([]contract.Function, 0, len(registry.Functions)),
@@ -164,6 +166,7 @@ func buildStats(s worker.RuntimeStats) contract.Stats {
 		v.Functions = append(v.Functions, contract.Function{
 			Function: f.Name, Generation: f.Generation, Profile: buildProfile(f.Profile),
 			Workload: contract.Workload{
+				Accepted: w.Accepted, AcceptedCold: w.AcceptedCold,
 				Submissions: w.Submissions, Successes: w.Successes, Failures: w.Failures,
 				WarmStarts: w.WarmStarts, ColdStarts: w.ColdStarts, Drops: w.Drops,
 				Offloads: w.Offloads, OffloadFailures: w.OffloadFailures,

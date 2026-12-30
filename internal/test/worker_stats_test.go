@@ -109,6 +109,9 @@ func TestTimingWindow(t *testing.T) {
 		store.RecordForwarding(key, v)
 	}
 	s := store.RegistrySnapshot().Local[worker.TimingKey{Function: "a"}]
+	if s.CumulativeExecution.Count != 5 || s.CumulativeExecution.Sum != 104 {
+		t.Fatalf("unexpected cumulative service time: %+v", s.CumulativeExecution)
+	}
 	if s.Response.Count != 3 || s.Response.Min != 3 || s.Response.Max != 7 || s.Response.Mean() != 5 || s.Execution.Min != 0 || s.Execution.PositiveCount != 2 || s.ResponseQuantiles.P50 != 5 || s.ResponseQuantiles.P99 != 7 || store.RegistrySnapshot().Forwarded[key] != s.Response {
 		t.Fatalf("unexpected window: %+v", s)
 	}
@@ -147,5 +150,19 @@ func TestRecentInvocations(t *testing.T) {
 	recent := store.RecentInvocations()
 	if len(recent) != 5 || !recent[0].Dropped || recent[0].Reason != worker.QueueFull || !recent[1].Remote || !recent[1].Async || recent[4].Function != "first" {
 		t.Fatalf("unexpected completion order: %+v", recent)
+	}
+}
+
+func TestTimingAcceptanceBeforeCompletion(t *testing.T) {
+	store := worker.NewStoreWithWindows(3, 2)
+	store.RecordLocalDecision("a", false)
+	store.RecordLocalDecision("a", true)
+	store.RecordOffloadTo("a", "CLOUD")
+	if store.RegistrySnapshot().Destinations["CLOUD"] != 1 {
+		t.Fatal("missing regional offload")
+	}
+	w := store.RegistrySnapshot().Functions[0].Workload
+	if w.Accepted != 2 || w.AcceptedCold != 1 || w.Successes != 0 {
+		t.Fatalf("invalid admissions: %+v", w)
 	}
 }

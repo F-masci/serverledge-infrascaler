@@ -79,3 +79,19 @@ func (h *Histogram) Quantiles() Quantiles {
 		P99: clamp(vals[3]),
 	}
 }
+
+// BinsNS returns disjoint counts keyed by the rounded representative duration.
+// Export from a detached copy so readers can merge sketches across instances.
+func (h *Histogram) BinsNS() map[int64]uint64 {
+	if h.sketch == nil {
+		return nil
+	}
+	bins := make(map[int64]uint64)
+	h.sketch.ForEach(func(value, count float64) bool {
+		if count > 0 {
+			bins[int64(math.Round(value))] += uint64(count)
+		}
+		return false
+	})
+	return bins
+}

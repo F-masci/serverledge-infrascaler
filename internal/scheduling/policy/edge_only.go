@@ -44,7 +44,7 @@ func (p *EdgeOnly) OnArrival(r *Request) {
 	if r.CanDoOffloading {
 		host, neighborsKnown := p.destination(r.Fun)
 		if host != "" {
-			handleOffload(r, host)
+			handleOffload(r, host, "")
 			return
 		}
 		if !neighborsKnown || !p.fallbackLocal {

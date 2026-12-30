@@ -60,6 +60,7 @@ type Decision struct {
 	Reason     worker.DropReason
 	Container  *container.Container
 	RemoteHost string
+	RemoteArea string
 	Warm       bool
 }
 
@@ -71,9 +72,9 @@ func execLocally(r *Request, c *container.Container, warm bool) {
 	r.Reply <- Decision{Action: ExecuteLocal, Container: c, Warm: warm}
 }
 
-func handleOffload(r *Request, host string) {
+func handleOffload(r *Request, host, area string) {
 	r.CanDoOffloading = false // the next server can't offload this request
-	r.Reply <- Decision{Action: ExecuteRemote, RemoteHost: host}
+	r.Reply <- Decision{Action: ExecuteRemote, RemoteHost: host, RemoteArea: area}
 }
 
 func handleCloudOffload(r *Request) {
@@ -82,7 +83,7 @@ func handleCloudOffload(r *Request) {
 		logging.L().Warn("no remote offloading target available; dropping request", "function", r.Fun.Name)
 		dropRequest(r, worker.NoOffloadTarget)
 	} else if target.IsLoadBalancer || r.Fun.SupportsArch(target.Arch) {
-		handleOffload(r, target.APIUrl())
+		handleOffload(r, target.APIUrl(), target.Area)
 	} else {
 		dropRequest(r, worker.UnsupportedArchitecture)
 	}

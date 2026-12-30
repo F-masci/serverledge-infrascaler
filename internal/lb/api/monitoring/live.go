@@ -100,6 +100,8 @@ func inventory(v routing.LiveView) ([]map[string]any, []map[string]any) {
 		for _, node := range info.Targets {
 			t := v.Targets[node.ID]
 			item := outcomes(t.Outcomes)
+			item["generation"] = t.Generation
+			item["response_sum_seconds"] = t.ResponseSum.Seconds()
 			item["node_id"] = node.ID
 			item["ring_id"] = info.ID
 			item["architecture"] = node.Arch

@@ -28,8 +28,9 @@ type TimingSummary struct {
 }
 
 type TimingStats struct {
-	Window     TimingSummary
-	Cumulative TimingSummary
+	ResponseBinsNS map[int64]uint64
+	Window         TimingSummary
+	Cumulative     TimingSummary
 }
 
 type TimingWindow struct {
@@ -93,5 +94,6 @@ func (w *TimingWindow) Snapshot() (s TimingStats) {
 	}
 	s.Window.ResponseQuantiles = window.ResponseQuantiles(responses[:n])
 	s.Cumulative.ResponseQuantiles = hist.Quantiles()
+	s.ResponseBinsNS = hist.BinsNS()
 	return
 }

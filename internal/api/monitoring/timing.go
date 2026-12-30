@@ -14,7 +14,8 @@ func setTimings(v *contract.Stats, registry *worker.RegistrySnapshot) {
 	v.Local = make([]contract.Local, 0, len(local))
 	for key, t := range local {
 		localTiming := contract.Local{
-			Function: key.Function, Async: key.Async, Warm: key.Warm,
+			CumulativeExecution: shared.Seconds(t.CumulativeExecution),
+			Function:            key.Function, Async: key.Async, Warm: key.Warm,
 			Response: shared.Seconds(t.Response), Dispatch: shared.Seconds(t.Dispatch),
 			Queue: shared.Seconds(t.Queue), Preparation: shared.Seconds(t.Preparation),
 			Execution:         shared.Seconds(t.Execution),

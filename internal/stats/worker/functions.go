@@ -2,6 +2,7 @@ package worker
 
 import (
 	"container/list"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 // A generation starts when a name enters the registry, including after eviction.
 type Workload struct {
+	Accepted, AcceptedCold                                                                     uint64
 	Submissions, Successes, Failures, WarmStarts, ColdStarts, Drops, Offloads, OffloadFailures uint64
 }
 
@@ -25,6 +27,7 @@ type functionEntry struct {
 }
 
 type functionRegistry struct {
+	destinations          map[string]uint64
 	executions            Executions
 	mu                    sync.Mutex
 	size, limit, lifeSize int
@@ -97,6 +100,7 @@ func (t *functionRegistry) recordExecution(e Execution, outcome sloOutcome) {
 		f.local[key] = w
 	}
 	w.samples.Add(e.Timing, t.size)
+	w.execution.Observe(e.Timing.Execution)
 	w.outcomes.Add(outcome, t.size)
 }
 
@@ -109,6 +113,7 @@ type FunctionStats struct {
 }
 
 type RegistrySnapshot struct {
+	Destinations                                       map[string]uint64
 	Functions                                          []FunctionStats
 	Containers                                         ContainerStats
 	Local                                              map[TimingKey]LocalTimingStats
@@ -126,9 +131,11 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		names = append(names, name)
 	}
 	global := t.containers.clone()
+	destinations := maps.Clone(t.destinations)
 	t.mu.Unlock()
 	slices.Sort(names)
 	out := RegistrySnapshot{
+		Destinations:        destinations,
 		WindowSize:          t.size,
 		ProfileWindowSize:   min(t.size, maxProfileSamples),
 		LifecycleWindowSize: t.lifeSize,
@@ -149,9 +156,10 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		profile := f.profile
 		profile.samples = profile.samples.Clone()
 		var locals [4]struct {
-			key      TimingKey
-			samples  []LocalTiming
-			outcomes []sloOutcome
+			execution window.DurationStats
+			key       TimingKey
+			samples   []LocalTiming
+			outcomes  []sloOutcome
 		}
 		var remote [2]struct {
 			key     ForwardingKey
@@ -160,6 +168,7 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		i := 0
 		for k, w := range f.local {
 			locals[i].key = k
+			locals[i].execution = w.execution
 			locals[i].samples = slices.Clone(w.samples.Values())
 			locals[i].outcomes = slices.Clone(w.outcomes.Values())
 			i++
@@ -176,7 +185,9 @@ func (s *Store) RegistrySnapshot() RegistrySnapshot {
 		out.Functions = append(out.Functions, v)
 		for _, w := range locals {
 			if w.samples != nil {
-				out.Local[w.key] = summarize(w.samples, w.outcomes)
+				stats := summarize(w.samples, w.outcomes)
+				stats.CumulativeExecution = w.execution
+				out.Local[w.key] = stats
 			}
 		}
 		for _, w := range remote {

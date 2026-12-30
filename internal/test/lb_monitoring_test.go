@@ -225,6 +225,13 @@ func TestLBTimingWindow(t *testing.T) {
 	}
 	s := w.Snapshot()
 	wStats := s.Window
+	var bins uint64
+	for _, n := range s.ResponseBinsNS {
+		bins += n
+	}
+	if bins != 501 {
+		t.Fatalf("expected 501 cumulative samples, got %d", bins)
+	}
 	if wStats.Response.Count != 500 || wStats.Response.Max != 500*time.Millisecond || wStats.ResponseQuantiles.P95 != 475*time.Millisecond ||
 		wStats.WakeWait.Count != 1 || wStats.WorkerResponse.Count != 0 || wStats.Proxy.Sum+wStats.Routing.Sum+wStats.WakeWait.Sum != wStats.Response.Sum {
 		t.Fatalf("invalid sliding window: %+v", wStats)

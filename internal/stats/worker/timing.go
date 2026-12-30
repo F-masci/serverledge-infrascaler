@@ -61,8 +61,9 @@ const (
 )
 
 type localWindow struct {
-	samples  window.Ring[LocalTiming]
-	outcomes window.Ring[sloOutcome]
+	execution window.DurationStats
+	samples   window.Ring[LocalTiming]
+	outcomes  window.Ring[sloOutcome]
 }
 
 // RecordForwarding measures a successful outbound HTTP exchange at the sender.
@@ -87,6 +88,7 @@ type DockerStats struct {
 }
 
 type LocalTimingStats struct {
+	CumulativeExecution                                                       window.DurationStats
 	Docker                                                                    *DockerStats
 	SLOMet, SLOViolated                                                       int
 	Response, Dispatch, Queue, Preparation, Execution, RetryBackoff, Overhead window.DurationStats

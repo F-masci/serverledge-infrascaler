@@ -55,6 +55,8 @@ type Ring struct {
 	Selected, Pending, FallbackIn, FallbackOut, LocalRejected uint64
 }
 type Target struct {
+	Generation  uint64
+	ResponseSum time.Duration
 	Outcomes
 	LastForwarded time.Time
 }
@@ -128,7 +130,8 @@ func (a *Attempt) Forward(ringID, target string, now time.Time) {
 		r.targets = make(map[string]*Target)
 	}
 	if r.targets[target] == nil {
-		r.targets[target] = new(Target)
+		r.generation++
+		r.targets[target] = &Target{Generation: r.generation}
 	}
 	a.worker = r.targets[target]
 	a.worker.LastForwarded = now
@@ -233,6 +236,9 @@ func (a *Attempt) Finish(t Timing, result Result, status int, now time.Time) {
 	}
 	if sent {
 		a.worker.finish(result, true)
+		if result == Cold || result == Warm {
+			a.worker.ResponseSum += t.Response
+		}
 		ring := r.rings[a.forwarded]
 		ring.finish(result, true)
 		ring.record(t, result)
