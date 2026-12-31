@@ -7,6 +7,35 @@ import (
 
 // DeficitSelector implements Target-Utilization Deficit Sizing on scale-out
 // and Safe-Utilization Consolidation on scale-in.
+//
+// Separation of concerns: the zone controller decides only scaling direction
+// and node count per ring, keeping the RL action space compact, while
+// DeficitSelector maps each scale-out/scale-in step to a concrete instance
+// flavor. Under linear per-vCPU cloud pricing and SPECpower scaling, pure cost-to-capacity
+// greedy heuristics are indifferent across sizes (Qu et al., 2018); deficit
+// sizing instead targets peak reactivity under long boot times and fine-grained
+// fitting at low/moderate load.
+//
+// References:
+//   - Proportional target-utilization sizing, ceil(C * (u / TargetUtil - 1)),
+//     matching Kubernetes HPA / proportional elasticity controllers surveyed in:
+//     T. Lorido-Botran, J. Miguel-Alonso, J. A. Lozano, "A Review of Auto-Scaling
+//     Techniques for Elastic Applications in Cloud Environments", J. Grid Comput.
+//     12(4), 2014; and C. Qu, R. N. Calheiros, R. Buyya, "Auto-Scaling Web
+//     Applications in Clouds: A Taxonomy and Survey", ACM Comput. Surv. 51(4), 2018.
+//   - Safe scale-in protection (u_after <= SafeUtil) to prevent post-removal
+//     overload and flapping, akin to safe capacity release in:
+//     A. Gandhi, M. Harchol-Balter, R. Raghunathan, M. A. Kozuch, "AutoScale:
+//     Dynamic, Robust Capacity Management for Multi-Tier Data Centers",
+//     ACM TOCS 30(4), 2012.
+//   - Alternative heterogeneous VM selection approaches (cost-to-capacity / QoS
+//     plans): U. Sharma et al., "Kingfisher", IEEE ICDCS 2011; H. Fernandez,
+//     G. Pierre, T. Kielmann, IEEE IC2E 2014.
+//
+// Project-specific extensions: the pressure amplification factor
+// (1 + (BacklogCount + IntervalRejections) / max(1, RecentArrivals)) applied
+// to bottleneck utilization u = max(CPU, Mem) and the deterministic
+// least-loaded tie-breaker in scale-in are local design choices.
 type DeficitSelector struct {
 	TargetUtil float64
 	SafeUtil   float64
