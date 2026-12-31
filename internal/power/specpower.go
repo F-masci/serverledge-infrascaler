@@ -1,151 +1,69 @@
 package power
 
-import (
-	"fmt"
-	"runtime"
-	"strings"
-)
+// SPECpowerEstimator estimates IT power using ten linear segments as in
+// Mao et al., "A resource scheduling method for cloud data centers based on
+// thermal management", J. Cloud Comput. 12, 84 (2023), Eq. 2.
+// https://doi.org/10.1186/s13677-023-00462-2
+//
+// Calibration: for each published system, divide Average Active Power at
+// active idle and each 10% target through 100% by Hardware Threads. Exclude
+// the three calibration runs. Average ratios equally per CPU model and round
+// each mean once to four decimals. Reproduce from the 17 reports with
+// serverledge-experiments/specpower/curves.py and measurements.csv.
+// https://www.spec.org/power/docs/SPECpower_ssj2008-Design_ccs.pdf#page=8
+//
+// The guest busy fraction approximates relative ssj_ops throughput and each
+// vCPU is mapped to one thread. The measurements include system RAM.
+// These are hardware proxies for Cascade Lake and Ice Lake, not N2 readings.
+// https://www.spec.org/power_ssj2008/results/power_ssj2008.html
+// Xeon Platinum 8280 (6 results, 112 threads): 00929-00933, 00937.
+// https://www.spec.org/power_ssj2008/results/res2019q2/power_ssj2008-20190313-00929.html
+// Xeon Platinum 8380 (11 results, 160 threads): 01092-01093, 01096-01097,
+// 01100-01102, 01107, 01120, 01145, 01184.
+// https://www.spec.org/power_ssj2008/results/res2022q1/power_ssj2008-20211214-01145.html
+type SPECpowerEstimator struct{ curveEstimator }
 
-// SPECpowerEstimator implements the cloud VM power estimation methodology used when
-// physical hardware counters are hidden by the hypervisor:
-//
-//	P_total(u) = PUE * ( vCPUs * f_SPECpower(u) + MemGB * k_DRAM )
-//
-// where f_SPECpower(u) is the piecewise-linear interpolation across SPECpower_ssj anchor
-// points (0%, 10%, 50%, 100% CPU utilization) scaled per vCPU, k_DRAM (~0.392 W/GB) accounts
-// for allocated DRAM power, and PUE optionally scales IT power to datacenter facility power.
-//
-// References:
-//   - I. Schneider and T. Mattia, "Carbon accounting in the Cloud: a methodology for allocating
-//     emissions across data center users", Google, arXiv:2406.09645 (2024).
-//     Describes Google Cloud's resource-proportional allocation of machine energy (vCPU, RAM,
-//     idle + dynamic shares) and datacenter PUE (~1.10 fleet average).
-//   - "Calculating Software's Energy Use and Carbon Emissions: A Survey of the State of Art,
-//     Challenges, and the Way Ahead", arXiv:2506.09683 (2025).
-//     Reviews SPECpower-derived cloud VM curves (Teads Engineering, Cloud Carbon Footprint,
-//     Cloud Jewels, Boavizta) for multi-tenant public cloud instances without RAPL access.
-type SPECpowerEstimator struct {
-	profile       MachineProfile
-	vcpus         int
-	memWattsPerGB float64
+var spec8280 = []CurvePoint{
+	{0, 0.4548},
+	{0.1, 1.0625},
+	{0.2, 1.2679},
+	{0.3, 1.4747},
+	{0.4, 1.6875},
+	{0.5, 1.7693},
+	{0.6, 2.0104},
+	{0.7, 2.2500},
+	{0.8, 2.5580},
+	{0.9, 3.0327},
+	{1, 3.7277},
+}
+var spec8380 = []CurvePoint{
+	{0, 0.7670},
+	{0.1, 1.1852},
+	{0.2, 1.3511},
+	{0.3, 1.5233},
+	{0.4, 1.6864},
+	{0.5, 1.8670},
+	{0.6, 2.0744},
+	{0.7, 2.3477},
+	{0.8, 2.7415},
+	{0.9, 3.1506},
+	{1, 3.6670},
 }
 
-// NewSPECpowerEstimator builds a SPECpowerEstimator from cfg.
-// If cfg.Profile matches a known GCP profile, its per-vCPU curve is used.
-// If cfg.Profile is "custom", a 2-point curve is constructed from IdleWatts and BusyWatts.
 func NewSPECpowerEstimator(cfg Config) (*SPECpowerEstimator, error) {
-	profName := strings.TrimSpace(cfg.Profile)
-	if profName == "" {
-		profName = DefaultGCPProfile
+	e, err := newCurveEstimator(cfg)
+	if err != nil {
+		return nil, err
 	}
-
-	var prof MachineProfile
-	if strings.EqualFold(profName, "custom") {
-		idle := cfg.IdleWatts
-		busy := cfg.BusyWatts
-		if idle == 0 && busy == 0 {
-			idle = DefaultIdleWatts
-			busy = DefaultBusyWatts
+	// Preserve the legacy custom node-level curve and its explicit RAM term.
+	if e.profile.Name != "custom" {
+		e.profile.CurvePerVCPU = spec8280
+		if e.profile.Name == "gcp:n2-ice-lake" {
+			e.profile.CurvePerVCPU = spec8380
 		}
-		if idle < 0 || busy < idle {
-			return nil, fmt.Errorf("invalid custom specpower watts: idle=%v busy=%v", idle, busy)
-		}
-		prof = MachineProfile{
-			Name:         "custom",
-			DefaultVCPUs: 1, // idle/busy are already node-level watts
-			CurvePerVCPU: []CurvePoint{
-				{Util: 0.0, Watts: idle},
-				{Util: 1.0, Watts: busy},
-			},
-			MemWattsPerGB: cfg.MemWattsPerGB,
-		}
-	} else {
-		p, ok := LookupGCPProfile(profName)
-		if !ok {
-			return nil, fmt.Errorf("unknown power profile %q (expected gcp:n2, gcp:n2-standard-*, or custom)", profName)
-		}
-		prof = p
+		e.memWattsPerGB = 0 // SPEC system power already includes memory.
 	}
-
-	memWatts := cfg.MemWattsPerGB
-	if memWatts <= 0 {
-		memWatts = prof.MemWattsPerGB
-	}
-
-	vcpus := cfg.VCPUs
-	if vcpus <= 0 {
-		vcpus = prof.DefaultVCPUs
-	}
-
-	return &SPECpowerEstimator{
-		profile:       prof,
-		vcpus:         vcpus,
-		memWattsPerGB: memWatts,
-	}, nil
+	return &SPECpowerEstimator{e}, nil
 }
 
-func (e *SPECpowerEstimator) Kind() SourceKind    { return SourceSPECpower }
-func (e *SPECpowerEstimator) ProfileName() string { return e.profile.Name }
-
-func (e *SPECpowerEstimator) Estimate(sample Sample) (float64, *Breakdown, error) {
-	u := clamp01(sample.CPUUtil)
-
-	vcpus := e.vcpus
-	if vcpus <= 0 {
-		vcpus = sample.VCPUs
-	}
-	if vcpus <= 0 {
-		vcpus = runtime.NumCPU()
-	}
-
-	idlePerVCPU := interpolateCurve(e.profile.CurvePerVCPU, 0)
-	wattsPerVCPU := interpolateCurve(e.profile.CurvePerVCPU, u)
-
-	baseW := idlePerVCPU * float64(vcpus)
-	cpuDynW := (wattsPerVCPU - idlePerVCPU) * float64(vcpus)
-	if cpuDynW < 0 {
-		cpuDynW = 0
-	}
-
-	// Cloud Carbon Footprint / Boavizta attribute DRAM power to allocated RAM (MemTotalGB).
-	memGB := sample.MemTotalGB
-	if memGB <= 0 {
-		memGB = sample.MemUsedGB
-	}
-	memW := 0.0
-	if memGB > 0 && e.memWattsPerGB > 0 {
-		memW = memGB * e.memWattsPerGB
-	}
-
-	total := baseW + cpuDynW + memW
-	return total, &Breakdown{
-		BaseWatts:   round4(baseW),
-		CPUWatts:    round4(cpuDynW),
-		MemoryWatts: round4(memW),
-	}, nil
-}
-
-func interpolateCurve(points []CurvePoint, u float64) float64 {
-	if len(points) == 0 {
-		return 0
-	}
-	if u <= points[0].Util {
-		return points[0].Watts
-	}
-	last := points[len(points)-1]
-	if u >= last.Util {
-		return last.Watts
-	}
-	for i := 1; i < len(points); i++ {
-		p0, p1 := points[i-1], points[i]
-		if u <= p1.Util {
-			span := p1.Util - p0.Util
-			if span <= 0 {
-				return p1.Watts
-			}
-			t := (u - p0.Util) / span
-			return p0.Watts + t*(p1.Watts-p0.Watts)
-		}
-	}
-	return last.Watts
-}
+func (e *SPECpowerEstimator) Kind() SourceKind { return SourceSPECpower }

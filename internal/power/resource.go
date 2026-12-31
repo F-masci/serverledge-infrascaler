@@ -2,21 +2,23 @@ package power
 
 import "fmt"
 
-// ResourceEstimator implements an additive multi-resource VM power model relying exclusively
-// on unprivileged guest-OS telemetry (/proc/stat, /proc/meminfo, /proc/diskstats):
+// ResourceEstimator estimates IT watts from guest CPU, occupied GiB and
+// read + write MiB/s.
 //
-//	P = BaseWatts + CPUWattsPerUtil*u + MemWattsPerGB*MemUsedGB + DiskWattsPerMBps*(ReadMBs+WriteMBs)
+//	P = base + cpu*u + memory*usedGiB + disk*(readMiBs + writeMiBs)
 //
-// References:
-//   - A. Kansal, F. Zhao, J. Liu, N. Kothari, and A. A. Bhattacharya, "Virtual Machine Power
-//     Metering and Provisioning" (Joulemeter), Proc. 1st ACM Symposium on Cloud Computing
-//     (SoCC '10), pp. 39-50, DOI: 10.1145/1807128.1807136.
-//     Establishes additive decomposition of VM power across CPU, memory, and disk I/O
-//     when VMs share physical hosts without per-VM hardware power sensors.
-//   - A. Sangha, "Energy Estimation for Virtual Servers Using Resource Utilization and
-//     Machine Learning", arXiv:2509.09991 (2025).
-//     Demonstrates that guest-only OS metrics (CPU, memory, storage I/O) suffice to predict
-//     host RAPL package energy accurately without privileged hypervisor access.
+// Methodological references: Kansal et al., "Virtual Machine Power Metering
+// and Provisioning", SoCC 2010, https://doi.org/10.1145/1807128.1807136,
+// and Sangha, "Energy Estimation for Virtual Servers Using Resource Utilization
+// and Machine Learning", https://arxiv.org/abs/2509.09991.
+//
+// This project uses an additive approximation. Without explicit coefficients,
+// the default base and CPU slope are 20 W and 40 W (busy minus idle), disk is
+// disabled and memory reuses CCF's 0.392 W/GB on occupied GiB rather than
+// allocated capacity. See https://www.cloudcarbonfootprint.org/docs/methodology/
+// No local regression was performed. To calibrate, vary CPU, RAM and I/O
+// independently, align samples with measured watts on the same time windows,
+// fit nonnegative coefficients including the intercept and test on held-out data.
 type ResourceEstimator struct {
 	BaseWatts        float64
 	CPUWattsPerUtil  float64

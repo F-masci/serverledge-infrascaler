@@ -248,9 +248,9 @@ const LOAD_BALANCER_TARGET_UPDATE_INTERVAL = "loadbalancer.targets.interval"
 
 // Worker node power consumption metering/estimation settings.
 const POWER_ENABLED = "power.enabled"
-const POWER_METHOD = "power.method"                   // auto | rapl | specpower | nonlinear | linear | resource
-const POWER_FALLBACK_METHOD = "power.fallback_method" // used by auto when RAPL is unavailable (default: specpower)
-const POWER_PROFILE = "power.profile"                 // e.g. gcp:n2, gcp:n2-standard-4, custom
+const POWER_METHOD = "power.method"                   // ccf (default) | auto | rapl | specpower | nonlinear | linear | resource
+const POWER_FALLBACK_METHOD = "power.fallback_method" // used by auto when RAPL is unavailable (default: ccf)
+const POWER_PROFILE = "power.profile"                 // gcp:n2, gcp:n2-ice-lake, gcp:n2-standard-4, custom
 const POWER_RAPL_PATH = "power.rapl_path"             // Linux sysfs RAPL domain directory
 const POWER_SAMPLE_MS = "power.sample_ms"             // fallback sampler interval when resource_sample_ms == 0
 const POWER_PUE = "power.pue"                         // datacenter PUE multiplier (default: 1.0)

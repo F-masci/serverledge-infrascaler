@@ -56,26 +56,26 @@ func TestWorkerPowerNonlinearEstimator(t *testing.T) {
 	}
 }
 
-func TestWorkerPowerSPECpowerEstimatorGCPN2(t *testing.T) {
+func TestWorkerPowerCCFEstimatorGCPN2(t *testing.T) {
 	cfg := power.DefaultConfig()
-	cfg.Method = power.SourceSPECpower
+	cfg.Method = power.SourceCCF
 	cfg.Profile = "gcp:n2-standard-4"
 
-	est, err := power.NewSPECpowerEstimator(cfg)
+	est, err := power.NewCCFEstimator(cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// 4 vCPUs at 50% CPU => 4 * 2.75 = 11.0 W, plus 16 GiB * 0.392 = 6.272 W => 17.272 W
+	// 4 vCPUs at 50% CPU => 4 * 2.22 = 8.88 W, plus 16 GiB * 0.392 = 6.272 W => 15.152 W
 	w, brk, err := est.Estimate(power.Sample{CPUUtil: 0.5, MemTotalGB: 16})
 	if err != nil {
 		t.Fatalf("estimate failed: %v", err)
 	}
-	want := 4*2.75 + 16*power.DefaultMemWattsGB
+	want := 4*2.22 + 16*power.DefaultMemWattsGB
 	if !powerAlmostEqual(w, want, 1e-4) {
 		t.Fatalf("got %v W, want %v W", w, want)
 	}
-	if brk == nil || !powerAlmostEqual(brk.BaseWatts, 4*0.74, 1e-4) || !powerAlmostEqual(brk.MemoryWatts, 16*power.DefaultMemWattsGB, 1e-4) {
+	if brk == nil || !powerAlmostEqual(brk.BaseWatts, 4*0.69, 1e-4) || !powerAlmostEqual(brk.MemoryWatts, 16*power.DefaultMemWattsGB, 1e-4) {
 		t.Fatalf("unexpected breakdown: %+v", brk)
 	}
 
@@ -184,14 +184,14 @@ func TestWorkerPowerAutoFallbackWhenRAPLMissing(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	r := m.Read(context.Background())
-	if r.Method != power.SourceSPECpower || r.Profile != power.DefaultGCPProfile {
-		t.Fatalf("expected fallback to specpower/%s, got %s/%s", power.DefaultGCPProfile, r.Method, r.Profile)
+	if r.Method != power.SourceCCF || r.Profile != power.DefaultGCPProfile {
+		t.Fatalf("expected fallback to ccf/%s, got %s/%s", power.DefaultGCPProfile, r.Method, r.Profile)
 	}
 }
 
 func TestWorkerPowerConcurrentUpdateAndRead(t *testing.T) {
 	cfg := power.DefaultConfig()
-	cfg.Method = power.SourceSPECpower
+	cfg.Method = power.SourceCCF
 	m, err := power.NewMeter(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestGetPowerConsumptionAndInfraControllerCompatibility(t *testing.T) {
 	defer power.SetDefault(prev)
 
 	cfg := power.DefaultConfig()
-	cfg.Method = power.SourceSPECpower
+	cfg.Method = power.SourceCCF
 	cfg.Profile = "gcp:n2-standard-4"
 	meter, err := power.NewMeter(cfg)
 	if err != nil {
@@ -279,7 +279,7 @@ func TestGetPowerConsumptionAndInfraControllerCompatibility(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&reading); err != nil {
 		t.Fatalf("decode reading: %v", err)
 	}
-	if !reading.Available || reading.Method != power.SourceSPECpower || reading.PowerWatts <= 0 || reading.EnergyKWh <= 0 {
+	if !reading.Available || reading.Method != power.SourceCCF || reading.PowerWatts <= 0 || reading.EnergyKWh <= 0 {
 		t.Fatalf("unexpected reading: %+v", reading)
 	}
 
@@ -302,7 +302,7 @@ func TestMonitoringIncludesPowerInDefaultSnapshot(t *testing.T) {
 	defer power.SetDefault(prev)
 
 	cfg := power.DefaultConfig()
-	cfg.Method = power.SourceSPECpower
+	cfg.Method = power.SourceCCF
 	cfg.Profile = "gcp:n2-standard-4"
 	meter, err := power.NewMeter(cfg)
 	if err != nil {
@@ -330,7 +330,7 @@ func TestMonitoringIncludesPowerInDefaultSnapshot(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
-	if snap.Stats.Power == nil || !snap.Stats.Power.Available || snap.Stats.Power.Method != string(power.SourceSPECpower) || snap.Stats.Power.PowerWatts <= 0 {
+	if snap.Stats.Power == nil || !snap.Stats.Power.Available || snap.Stats.Power.Method != string(power.SourceCCF) || snap.Stats.Power.PowerWatts <= 0 {
 		t.Fatalf("unexpected stats.power in /monitoring: %+v", snap.Stats.Power)
 	}
 	if len(snap.Stats.Recent) != 0 {

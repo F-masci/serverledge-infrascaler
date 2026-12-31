@@ -3,6 +3,7 @@ package power
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,23 +20,23 @@ func IsRAPLAvailable(domainDir string) bool {
 	if domainDir == "" {
 		domainDir = DefaultRAPLDomainDir
 	}
-	f, err := os.Open(filepath.Join(domainDir, "energy_uj"))
-	if err != nil {
-		return false
-	}
-	_ = f.Close()
-	return true
+	_, err := readSysfsFloat(filepath.Join(domainDir, "energy_uj"))
+	return err == nil
 }
 
-// RAPLMeter reads cumulative package energy directly from Linux Intel RAPL sysfs files
-// (energy_uj and optional max_energy_range_uj for 32-bit counter wrap-around handling).
+// RAPLMeter reads the selected Linux powercap domain (default: package 0).
+// Source: https://docs.kernel.org/power/powercap/powercap.html
+// Related work: Fieni, Rouvoy & Seinturier, "SmartWatts: Self-Calibrating
+// Software-Defined Power Meter for Containers", https://arxiv.org/abs/2001.02505,
+// and "Container-level Energy Observability in Kubernetes Clusters",
+// https://arxiv.org/abs/2504.10702.
 //
-// References:
-//   - G. Fieni, R. Rouvoy, and L. Seinturier, "SmartWatts: Self-Calibrating Software-Defined
-//     Power Meter for Containers", arXiv:2001.02505 (2020).
-//     Uses Intel RAPL package/DRAM domains as the hardware ground-truth signal on bare-metal hosts.
-//   - "Container-level Energy Observability in Kubernetes Clusters", arXiv:2504.10702 (2025).
-//     Analyzes RAPL hardware counters vs. software attribution (Kepler/KubeWatt) at node level.
+// The first energy_uj reading sets the baseline. Subsequent deltas divided by
+// 1e6 give joules before PUE. Divide by elapsed seconds for mean power.
+// max_energy_range_uj allows one wrap per interval. No fitted coefficients or
+// container attribution are used. Check the domain name and sampling period
+// before comparing readings. A package counter excludes other sockets and
+// does not represent whole-machine AC power or an individual guest VM.
 type RAPLMeter struct {
 	energyPath   string
 	maxRangePath string
@@ -83,23 +84,17 @@ func (m *RAPLMeter) SetClock(fn func() time.Time) {
 
 // Update refreshes the cached RAPL reading and stores the latest CPU utilization for reporting.
 func (m *RAPLMeter) Update(sample Sample) {
-	ts := sample.Timestamp
-	if ts.IsZero() {
-		ts = m.nowFunc()
-	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.lastCPUUtil = clamp01(sample.CPUUtil)
-	m.mu.Unlock()
-	m.poll(ts)
+	m.poll(sample.Timestamp)
 }
 
 // Read refreshes the RAPL counter and returns the current Reading.
 func (m *RAPLMeter) Read(_ context.Context) Reading {
-	now := m.nowFunc()
-	m.poll(now)
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.poll(time.Time{})
 
 	return Reading{
 		Available:    m.initialized && m.lastErr == "",
@@ -117,13 +112,17 @@ func (m *RAPLMeter) Read(_ context.Context) Reading {
 }
 
 func (m *RAPLMeter) poll(now time.Time) {
+	// Caller holds m.mu across the read and delta calculation.
+	if now.IsZero() {
+		now = m.nowFunc()
+	}
+	if m.initialized && now.Before(m.lastAt) {
+		return
+	}
 	rawUJ, err := readSysfsFloat(m.energyPath)
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if err != nil {
 		m.lastErr = err.Error()
-		m.lastAt = now
 		return
 	}
 
@@ -163,6 +162,9 @@ func readSysfsFloat(path string) (float64, error) {
 	v, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
 	if err != nil {
 		return 0, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("invalid counter %s", path)
 	}
 	return v, nil
 }

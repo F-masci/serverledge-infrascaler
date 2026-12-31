@@ -26,6 +26,7 @@ type SourceKind string
 const (
 	SourceAuto      SourceKind = "auto"
 	SourceRAPL      SourceKind = "rapl"
+	SourceCCF       SourceKind = "ccf"
 	SourceSPECpower SourceKind = "specpower"
 	SourceNonlinear SourceKind = "nonlinear"
 	SourceLinear    SourceKind = "linear"
@@ -99,7 +100,7 @@ type Config struct {
 	BusyWatts float64
 	ExponentR float64
 
-	// Parameters for SPECpower / resource models.
+	// Parameters for CCF / SPECpower / resource models.
 	BaseWatts        float64
 	CPUWattsPerUtil  float64
 	MemWattsPerGB    float64
@@ -107,11 +108,11 @@ type Config struct {
 	VCPUs            int
 }
 
-// DefaultConfig returns sensible defaults for cloud VMs (auto -> RAPL if available, else GCP n2 SPECpower).
+// DefaultConfig selects CCF on N2. Explicit auto prefers RAPL and falls back to CCF.
 func DefaultConfig() Config {
 	return Config{
-		Method:         SourceAuto,
-		FallbackMethod: SourceSPECpower,
+		Method:         SourceCCF,
+		FallbackMethod: SourceCCF,
 		Profile:        DefaultGCPProfile,
 		RAPLPath:       DefaultRAPLDomainDir,
 		PUE:            DefaultPUE,
@@ -152,7 +153,7 @@ func NewMeter(cfg Config) (Meter, error) {
 
 	method := SourceKind(strings.ToLower(strings.TrimSpace(string(cfg.Method))))
 	if method == "" {
-		method = SourceAuto
+		method = SourceCCF
 	}
 
 	if method == SourceAuto {
@@ -161,7 +162,7 @@ func NewMeter(cfg Config) (Meter, error) {
 		}
 		fallback := SourceKind(strings.ToLower(strings.TrimSpace(string(cfg.FallbackMethod))))
 		if fallback == "" || fallback == SourceAuto || fallback == SourceRAPL {
-			fallback = SourceSPECpower
+			fallback = SourceCCF
 		}
 		method = fallback
 	}
@@ -169,6 +170,12 @@ func NewMeter(cfg Config) (Meter, error) {
 	switch method {
 	case SourceRAPL:
 		return NewRAPLMeter(cfg.RAPLPath, cfg.PUE), nil
+	case SourceCCF:
+		est, err := NewCCFEstimator(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return NewEstimatorMeter(est, cfg.PUE), nil
 	case SourceSPECpower:
 		est, err := NewSPECpowerEstimator(cfg)
 		if err != nil {
@@ -194,7 +201,7 @@ func NewMeter(cfg Config) (Meter, error) {
 		}
 		return NewEstimatorMeter(est, cfg.PUE), nil
 	default:
-		return nil, fmt.Errorf("unsupported power method %q (expected auto, rapl, specpower, nonlinear, linear, or resource)", cfg.Method)
+		return nil, fmt.Errorf("unsupported power method %q (expected ccf, auto, rapl, specpower, nonlinear, linear, or resource)", cfg.Method)
 	}
 }
 
@@ -205,14 +212,15 @@ type EstimatorMeter struct {
 	startedAt time.Time
 	nowFunc   func() time.Time
 
-	mu           sync.Mutex
-	hasSample    bool
-	lastAt       time.Time
-	lastPowerW   float64
-	lastCPUUtil  float64
-	lastBreak    *Breakdown
-	lastErr      string
-	energyJoules float64
+	mu             sync.Mutex
+	hasSample      bool
+	lastAt         time.Time
+	lastPowerW     float64
+	lastCPUUtil    float64
+	lastBreak      *Breakdown
+	lastErr        string
+	energyJoules   float64
+	reportedJoules float64
 }
 
 // NewEstimatorMeter creates a concurrent-safe Meter backed by estimator and PUE multiplier.
@@ -241,6 +249,8 @@ func (m *EstimatorMeter) SetClock(fn func() time.Time) {
 
 // Update advances the cumulative energy integral and records the new instantaneous estimate.
 func (m *EstimatorMeter) Update(sample Sample) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	ts := sample.Timestamp
 	if ts.IsZero() {
 		ts = m.nowFunc()
@@ -249,10 +259,10 @@ func (m *EstimatorMeter) Update(sample Sample) {
 		sample.VCPUs = runtime.NumCPU()
 	}
 
+	if m.hasSample && ts.Before(m.lastAt) {
+		return
+	}
 	watts, brk, err := m.estimator.Estimate(sample)
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if err != nil {
 		m.lastErr = err.Error()
@@ -276,10 +286,9 @@ func (m *EstimatorMeter) Update(sample Sample) {
 
 // Read returns the latest reading, advancing cumulative energy up to now using the last known power draw.
 func (m *EstimatorMeter) Read(_ context.Context) Reading {
-	now := m.nowFunc()
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := m.nowFunc()
 
 	if !m.hasSample {
 		return Reading{
@@ -297,6 +306,11 @@ func (m *EstimatorMeter) Read(_ context.Context) Reading {
 	if now.After(m.lastAt) {
 		energyJ += m.lastPowerW * now.Sub(m.lastAt).Seconds()
 	}
+
+	// A later trapezoid can revise a prior extrapolation downward. Keep the
+	// exported counter monotonic without changing the sampled integral.
+	energyJ = math.Max(energyJ, m.reportedJoules)
+	m.reportedJoules = energyJ
 
 	var brkCopy *Breakdown
 	if m.lastBreak != nil {

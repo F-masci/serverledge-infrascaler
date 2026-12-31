@@ -5,7 +5,7 @@ import "strings"
 const DefaultGCPProfile = "gcp:n2"
 
 // CurvePoint represents a (CPU utilization, watts per vCPU) anchor point
-// derived from SPECpower / Teads / Cloud Carbon Footprint datasets.
+// derived from SPECpower / Cloud Carbon Footprint datasets for piecewise-linear interpolation.
 type CurvePoint struct {
 	Util  float64 // [0, 1]
 	Watts float64 // Watts per vCPU
@@ -19,14 +19,9 @@ type MachineProfile struct {
 	MemWattsPerGB float64
 }
 
-// gcpN2Curve models GCP N2 instances (Intel Xeon Cascade Lake / Ice Lake)
-// using Teads / Cloud Carbon Footprint / Boavizta SPECpower anchor points (W per vCPU).
-var gcpN2Curve = []CurvePoint{
-	{Util: 0.0, Watts: 0.74},
-	{Util: 0.1, Watts: 1.45},
-	{Util: 0.5, Watts: 2.75},
-	{Util: 1.0, Watts: 3.76},
-}
+// CCF endpoints in W/vCPU. See CCFEstimator for sources and calibration.
+var gcpN2Curve = []CurvePoint{{Util: 0, Watts: 0.69}, {Util: 1, Watts: 3.75}}
+var iceLakeCurve = []CurvePoint{{Util: 0, Watts: 0.77}, {Util: 1, Watts: 3.65}}
 
 // GCPProfiles maps normalized profile names to their MachineProfile presets.
 // Additional GCP families can be added directly here.
@@ -35,6 +30,11 @@ var GCPProfiles = map[string]MachineProfile{
 		Name:          "gcp:n2",
 		DefaultVCPUs:  0,
 		CurvePerVCPU:  gcpN2Curve,
+		MemWattsPerGB: DefaultMemWattsGB,
+	},
+	"gcp:n2-ice-lake": {
+		Name:          "gcp:n2-ice-lake",
+		CurvePerVCPU:  iceLakeCurve,
 		MemWattsPerGB: DefaultMemWattsGB,
 	},
 	"gcp:n2-standard-2": {

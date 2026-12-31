@@ -5,23 +5,17 @@ import (
 	"math"
 )
 
-// NonlinearEstimator implements the empirical sub-linear CPU utilization power model
-// introduced by Google researchers in:
+// NonlinearEstimator models node IT power with the empirical CPU curve of
+// Fan, Weber & Barroso, "Power Provisioning for a Warehouse-sized Computer",
+// ISCA 2007, §3.2 and Fig. 2, https://doi.org/10.1145/1250662.1250665.
 //
-//   - X. Fan, W.-D. Weber, and L. A. Barroso, "Power Provisioning for a Warehouse-sized Computer",
-//     Proc. 34th ACM/IEEE International Symposium on Computer Architecture (ISCA '07), pp. 13-23,
-//     DOI: 10.1145/1250662.1250665.
+//	P(u) = idle + (busy - idle) * clamp(2*u - u^r, 0, 1)
 //
-// Model formulation:
-//
-//	P(u) = IdleWatts + (BusyWatts - IdleWatts) * (2*u - u^r)
-//
-// Rationale from the paper:
-// Empirical measurements across thousands of production servers showed that power rises
-// steeper than linear at low-to-moderate CPU utilization (because waking cores, caches,
-// and frequency scaling draw significant power early) and flattens near full utilization.
-// Setting r = 1.4 minimizes the calibration error across x86 server workloads (r = 1 reduces
-// to the linear model).
+// The authors minimized squared error per machine class. Their example r=1.4
+// is reused here without an N2 refit. At r=1 this is the linear model.
+// The 20/60 W fallback endpoints come from meter.go. To recalibrate, measure
+// idle and full-load node watts, then fit r >= 1 to synchronized CPU and power
+// samples at intermediate loads and validate on independent workloads.
 type NonlinearEstimator struct {
 	IdleWatts float64
 	BusyWatts float64

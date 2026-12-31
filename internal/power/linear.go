@@ -2,19 +2,16 @@ package power
 
 import "fmt"
 
-// LinearEstimator implements the baseline linear CPU utilization power model:
+// LinearEstimator interpolates node IT power from the CPU busy fraction u.
 //
-//	P(u) = IdleWatts + (BusyWatts - IdleWatts) * clamp(u, 0, 1)
+//	P(u) = idle + (busy - idle) * u
 //
-// References:
-//   - X. Fan, W.-D. Weber, and L. A. Barroso, "Power Provisioning for a Warehouse-sized Computer",
-//     Proc. 34th ACM/IEEE ISCA (2007), DOI: 10.1145/1250662.1250665.
-//     Establishes the linear utilization model as the first-order approximation of server power
-//     (corresponding to r = 1 in the empirical Fan-Barroso curve).
-//   - "Calculating Software's Energy Use and Carbon Emissions: A Survey of the State of Art,
-//     Challenges, and the Way Ahead", arXiv:2506.09683 (2025).
-//     Classifies linear min/max utilization interpolation as the standard black-box baseline
-//     when hardware telemetry is unavailable.
+// Fan, Weber & Barroso, "Power Provisioning for a Warehouse-sized Computer",
+// ISCA 2007, §3.2 and Fig. 2, https://doi.org/10.1145/1250662.1250665.
+// The paper motivates the line. The 20 W and 60 W defaults are project
+// placeholders. No host-specific fit was performed. For calibration,
+// average steady-state watts at idle and full load on the same measurement
+// domain and supply those node-level values as idle_watts and busy_watts.
 type LinearEstimator struct {
 	IdleWatts float64
 	BusyWatts float64
